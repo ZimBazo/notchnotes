@@ -438,7 +438,7 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
             animation.duration = 0.18
         }
         isTransitioning = true
-        animation.animationCurve = .easeInOut
+        animation.animationCurve = changesExpansion && isExpanded ? .easeOut : .easeInOut
         animation.animationBlockingMode = .nonblocking
         animation.frameRate = Float(max(60, screen.maximumFramesPerSecond))
         animation.delegate = self

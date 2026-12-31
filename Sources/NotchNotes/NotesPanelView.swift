@@ -22,39 +22,31 @@ struct NotesPanelView: View {
     }
 
     var body: some View {
-        ZStack(alignment: controller.edge == .right ? .trailing : .leading) {
-            EdgeSurface(edge: controller.edge)
-                .fill(.black)
-                .overlay {
-                    if contrast == .increased {
-                        EdgeSurface(edge: controller.edge)
-                            .stroke(Color(white: 0.72), lineWidth: 1)
-                            .allowsHitTesting(false)
-                    }
+        EdgeSurface(edge: controller.edge)
+            .fill(.black)
+            .overlay {
+                if contrast == .increased {
+                    EdgeSurface(edge: controller.edge)
+                        .stroke(Color(white: 0.72), lineWidth: 1)
+                        .allowsHitTesting(false)
                 }
-            editorPanel
-                .padding(.horizontal, 28)
-                .padding(.vertical, 22)
-                .frame(width: controller.contentSize.width, height: controller.contentSize.height)
-                .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: controller.edge == .right ? .trailing : .leading)
-                .opacity(controller.contentOpacity)
-                .disabled(!controller.isExpanded)
-                .allowsHitTesting(controller.isExpanded)
-                .accessibilityHidden(!controller.isExpanded)
-            if controller.showsCollapsedTab {
-                Button(action: controller.expand) {
-                    Capsule()
-                        .fill(secondaryInk)
-                        .frame(width: 2, height: 22)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Открыть заметки (⌃⌥Пробел)")
-                .accessibilityLabel("Открыть заметки")
             }
-        }
+            // Overlay content stays mounted without imposing its expanded size on the surface.
+            .overlay(alignment: controller.edge == .right ? .trailing : .leading) {
+                editorPanel
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 22)
+                    .frame(width: controller.contentSize.width, height: controller.contentSize.height)
+                    .opacity(controller.contentOpacity)
+                    .disabled(!controller.isExpanded)
+                    .allowsHitTesting(controller.isExpanded)
+                    .accessibilityHidden(!controller.isExpanded)
+            }
+            .overlay {
+                if controller.showsCollapsedTab {
+                    CollapsedTab(edge: controller.edge, action: controller.expand)
+                }
+            }
         .clipShape(EdgeSurface(edge: controller.edge))
         .foregroundStyle(ink)
         .preferredColorScheme(.dark)
@@ -262,7 +254,7 @@ private struct QuietButtonAppearance: View {
     }
 }
 
-private struct EdgeSurface: Shape {
+struct EdgeSurface: Shape {
     let edge: ScreenEdge
 
     func path(in rect: CGRect) -> Path {

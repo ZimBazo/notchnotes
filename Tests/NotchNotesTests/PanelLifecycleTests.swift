@@ -193,6 +193,117 @@ final class PanelLifecycleTests: XCTestCase {
         XCTAssertFalse(window.isVisible)
     }
 
+    func testCollapsedRootRendersCurvedTabAndGripOnBothEdgesAfterImmediateTransitions() throws {
+        let fixture = try makeFixture(shouldReduceMotion: { true })
+        defer { fixture.cleanUp() }
+        let controller = fixture.controller
+        let window = try XCTUnwrap(controller.window)
+        let content = try XCTUnwrap(window.contentView)
+        waitUntil(in: window) {
+            descendants(of: content).contains { $0 is MarkdownTextView }
+        }
+        let editor = try XCTUnwrap(descendants(of: content).compactMap { $0 as? MarkdownTextView }.first)
+
+        for edge in ScreenEdge.allCases {
+            controller.setEdge(edge)
+            pump(window, for: 0.03)
+            let collapsed = PanelGeometry.collapsedFrame(screenFrame: fixture.screen.frame,
+                                                          visibleFrame: fixture.screen.visibleFrame, edge: edge)
+            XCTAssertTrue(approximatelyEqual(window.frame, collapsed))
+            XCTAssertTrue(controller.showsCollapsedTab)
+            let initial = try bitmap(of: content)
+            try assertEdgeSilhouette(initial, in: content.bounds, edge: edge)
+            try assertVisibleGrip(initial, in: content.bounds)
+            try writeIfRequested(initial, name: "notes-tab-\(edge.rawValue)-initial.png")
+
+            let tab = try XCTUnwrap(descendants(of: content).compactMap { $0 as? CollapsedTabControl }.first)
+            tab.usesReducedMotion = true
+            let hoverPoint = tab.convert(NSPoint(x: tab.bounds.midX, y: tab.bounds.midY), to: nil)
+            let hover = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: hoverPoint,
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, trackingNumber: 0, userData: nil))
+            tab.mouseEntered(with: hover)
+            let hovered = try bitmap(of: content)
+            try assertEdgeSilhouette(hovered, in: content.bounds, edge: edge)
+            let center = NSPoint(x: content.bounds.midX, y: content.bounds.midY)
+            XCTAssertGreaterThan(try color(hovered, at: center, in: content.bounds).redComponent,
+                                 try color(initial, at: center, in: content.bounds).redComponent + 0.2)
+            try writeIfRequested(hovered, name: "notes-tab-\(edge.rawValue)-hover.png")
+            tab.performClick(nil)
+            XCTAssertTrue(controller.isExpanded)
+            XCTAssertFalse(controller.isTransitioning)
+            waitUntil(in: window) { editor.isEditable }
+            XCTAssertTrue(descendants(of: content).contains { $0 === editor })
+            controller.collapse()
+            XCTAssertFalse(controller.isTransitioning)
+            waitUntil(in: window) { controller.showsCollapsedTab && !editor.isEditable }
+            XCTAssertTrue(approximatelyEqual(window.frame, collapsed))
+            XCTAssertTrue(descendants(of: content).contains { $0 === editor })
+            let restored = try bitmap(of: content)
+            try assertEdgeSilhouette(restored, in: content.bounds, edge: edge)
+            try assertVisibleGrip(restored, in: content.bounds)
+            try writeIfRequested(restored, name: "notes-tab-\(edge.rawValue)-restored.png")
+            XCTAssertFalse(window.isVisible)
+        }
+    }
+
+    func testOpeningAnimationGrowsAttachedCurvedSurfaceMonotonicallyOnBothEdges() throws {
+        let fixture = try makeFixture(shouldReduceMotion: { false })
+        defer { fixture.cleanUp() }
+        let controller = fixture.controller
+        let window = try XCTUnwrap(controller.window)
+        let content = try XCTUnwrap(window.contentView)
+
+        for edge in ScreenEdge.allCases {
+            controller.setEdge(edge)
+            waitUntil(in: window) { !controller.isTransitioning }
+            let collapsed = window.frame
+            var frames = [collapsed]
+            var intermediateCount = 0
+            var middleImage: NSBitmapImageRep?
+            var closestToMiddle = CGFloat.greatestFiniteMagnitude
+            controller.expand()
+            XCTAssertTrue(controller.isTransitioning)
+            let expandedSize = controller.contentSize
+            let deadline = Date(timeIntervalSinceNow: 2)
+            while controller.isTransitioning && Date() < deadline {
+                pump(window, for: 0.005)
+                let frame = window.frame
+                frames.append(frame)
+                guard frame.width > collapsed.width + 0.5,
+                      frame.width < expandedSize.width - 0.5 else { continue }
+                intermediateCount += 1
+                let image = try bitmap(of: content)
+                try assertEdgeSilhouette(image, in: content.bounds, edge: edge)
+                let progress = (frame.width - collapsed.width) / (expandedSize.width - collapsed.width)
+                if abs(progress - 0.5) < closestToMiddle {
+                    closestToMiddle = abs(progress - 0.5)
+                    middleImage = image
+                }
+            }
+            XCTAssertFalse(controller.isTransitioning)
+            XCTAssertGreaterThan(intermediateCount, 0, "The real animation must render an intermediate frame")
+            assertSize(window.frame.size, equals: expandedSize)
+            for (previous, frame) in zip(frames, frames.dropFirst()) {
+                XCTAssertGreaterThanOrEqual(frame.width, previous.width - 0.5)
+                XCTAssertGreaterThanOrEqual(frame.height, previous.height - 0.5)
+                XCTAssertLessThanOrEqual(frame.width, expandedSize.width + 0.5)
+                XCTAssertLessThanOrEqual(frame.height, expandedSize.height + 0.5)
+                if edge == .right {
+                    XCTAssertEqual(frame.maxX, fixture.screen.frame.maxX, accuracy: 0.5)
+                } else {
+                    XCTAssertEqual(frame.minX, fixture.screen.frame.minX, accuracy: 0.5)
+                }
+            }
+            if let middleImage {
+                try writeIfRequested(middleImage, name: "notes-panel-\(edge.rawValue)-opening.png")
+            }
+            XCTAssertFalse(window.isVisible)
+            controller.collapse()
+            waitUntil(in: window) { controller.showsCollapsedTab }
+        }
+    }
+
     func testOpeningAcceptsTypingBeforeContentRevealAndGripReturnsOnlyAtCollapsedFrame() throws {
         let fixture = try makeFixture(shouldReduceMotion: { false })
         defer { fixture.cleanUp() }
@@ -538,17 +649,60 @@ final class PanelLifecycleTests: XCTestCase {
     }
 
     private func captureIfRequested(_ window: NSWindow, name: String) throws {
-        guard let path = ProcessInfo.processInfo.environment["NOTCHNOTES_SNAPSHOT_DIR"] else { return }
+        guard ProcessInfo.processInfo.environment["NOTCHNOTES_SNAPSHOT_DIR"] != nil else { return }
         let content = try XCTUnwrap(window.contentView)
         pump(window, for: 0.05)
         XCTAssertFalse(window.isVisible)
-        let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
-        content.cacheDisplay(in: content.bounds, to: bitmap)
-        let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        try writeIfRequested(bitmap(of: content), name: name)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    private func bitmap(of view: NSView) throws -> NSBitmapImageRep {
+        view.layoutSubtreeIfNeeded()
+        let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: image)
+        return image
+    }
+
+    private func color(_ image: NSBitmapImageRep, at point: NSPoint, in bounds: NSRect) throws -> NSColor {
+        let x = Int((point.x - bounds.minX) * CGFloat(image.pixelsWide) / bounds.width)
+        let y = Int((point.y - bounds.minY) * CGFloat(image.pixelsHigh) / bounds.height)
+        return try XCTUnwrap(image.colorAt(x: x, y: y)?.usingColorSpace(.genericRGB))
+    }
+
+    private func assertEdgeSilhouette(_ image: NSBitmapImageRep, in bounds: NSRect, edge: ScreenEdge,
+                                      file: StaticString = #filePath, line: UInt = #line) throws {
+        let radius = min(28, bounds.width * 0.8, bounds.height * 0.22)
+        let shoulder = min(12, bounds.width * 0.18)
+        let innerX = edge == .right ? bounds.minX + 1 : bounds.maxX - 1
+        let center = NSPoint(x: bounds.midX, y: bounds.midY)
+        XCTAssertGreaterThan(try color(image, at: center, in: bounds).alphaComponent, 0.9,
+                             "The root surface must fill its actual frame", file: file, line: line)
+        XCTAssertGreaterThan(try color(image, at: NSPoint(x: innerX, y: bounds.midY), in: bounds).alphaComponent, 0.9,
+                             file: file, line: line)
+        for y in [bounds.minY + 1, bounds.maxY - 1] {
+            XCTAssertLessThan(try color(image, at: NSPoint(x: bounds.midX, y: y), in: bounds).alphaComponent, 0.1,
+                              "The root must retain transparent shoulders instead of becoming a rectangle", file: file, line: line)
+        }
+        XCTAssertLessThan(try color(image, at: NSPoint(x: innerX, y: bounds.minY + shoulder + radius * 0.25),
+                                    in: bounds).alphaComponent, 0.1,
+                          "The inner corner must follow the curved edge silhouette", file: file, line: line)
+    }
+
+    private func assertVisibleGrip(_ image: NSBitmapImageRep, in bounds: NSRect,
+                                   file: StaticString = #filePath, line: UInt = #line) throws {
+        let brightness = try [-1.0, 0, 1.0].map { offset in
+            try color(image, at: NSPoint(x: bounds.midX + offset, y: bounds.midY), in: bounds).redComponent
+        }.max() ?? 0
+        XCTAssertGreaterThan(brightness, 0.4, "The collapsed tab must retain its visible gray grip", file: file, line: line)
+    }
+
+    private func writeIfRequested(_ image: NSBitmapImageRep, name: String) throws {
+        guard let path = ProcessInfo.processInfo.environment["NOTCHNOTES_SNAPSHOT_DIR"] else { return }
+        let data = try XCTUnwrap(image.representation(using: .png, properties: [:]))
         let directory = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: directory.appendingPathComponent(name), options: .atomic)
-        XCTAssertFalse(window.isVisible)
     }
 }
 
