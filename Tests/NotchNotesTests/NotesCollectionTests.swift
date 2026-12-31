@@ -5,32 +5,61 @@ import XCTest
 
 @MainActor
 final class NotesCollectionTests: XCTestCase {
-    func testTilesActivateAndDeletionIsASeparateProtectedAction() throws {
+    func testTilePinAndContextDeletionAreSeparateProtectedActions() throws {
         prepareApp()
-        let notes = fixtures()
+        var notes = fixtures()
         let view = NotesCollectionView()
-        var selected: UUID?
+        var selections: [UUID] = []
+        var pinRequests: [UUID] = []
         var deleted: UUID?
         var cancelled = false
-        view.update(notes: notes, selectedNoteID: notes[0].id, focusRequest: UUID(),
-                    onSelect: { selected = $0 }, onDelete: { deleted = $0 }, onCancel: { cancelled = true })
+        let request = UUID()
+        view.update(notes: notes, selectedNoteID: notes[0].id, focusRequest: request,
+                    onSelect: { selections.append($0) }, onDelete: { deleted = $0 },
+                    onTogglePin: { pinRequests.append($0) }, onCancel: { cancelled = true })
         let window = attach(view)
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
         let scratchpad = try XCTUnwrap(view.tiles[notes[0].id])
         let note = try XCTUnwrap(view.tiles[notes[1].id])
-        XCTAssertTrue(scratchpad.deleteButton.isHidden)
-        XCTAssertFalse(scratchpad.deleteButton.isEnabled)
-        XCTAssertFalse(note.deleteButton.isHidden)
-        XCTAssertTrue(note.deleteButton.superview === note.button.superview)
-        XCTAssertFalse(note.deleteButton.isDescendant(of: note.button))
+        XCTAssertTrue(scratchpad.pinButton.isHidden)
+        XCTAssertFalse(scratchpad.pinButton.isEnabled)
+        XCTAssertNil(scratchpad.button.menu)
+        XCTAssertFalse(note.pinButton.isHidden)
+        XCTAssertTrue(note.pinButton.superview === note.button.superview)
+        XCTAssertFalse(note.pinButton.isDescendant(of: note.button))
+        let menu = try XCTUnwrap(note.button.menu)
+        XCTAssertTrue(menu === note.contextMenu)
+        XCTAssertTrue(note.pinButton.menu === menu)
+        XCTAssertEqual(menu.item(at: 0)?.title, "Закрепить")
+        XCTAssertEqual(menu.item(at: 0)?.state, .off)
         note.button.performClick(nil)
-        XCTAssertEqual(selected, notes[1].id)
-        note.deleteButton.performClick(nil)
+        XCTAssertEqual(selections, [notes[1].id])
+        note.pinButton.performClick(nil)
+        XCTAssertEqual(pinRequests, [notes[1].id])
+        XCTAssertNil(deleted)
+        XCTAssertEqual(selections.count, 1)
+        scratchpad.pinButton.performClick(nil)
+        XCTAssertEqual(pinRequests.count, 1)
+
+        notes[1].isPinned = true
+        view.update(notes: notes, selectedNoteID: notes[0].id, focusRequest: request,
+                    onSelect: { selections.append($0) }, onDelete: { deleted = $0 },
+                    onTogglePin: { pinRequests.append($0) }, onCancel: { cancelled = true })
+        XCTAssertTrue(note.pinButton.isPinned)
+        XCTAssertEqual(menu.item(at: 0)?.title, "Открепить")
+        XCTAssertEqual(menu.item(at: 0)?.state, .on)
+        menu.performActionForItem(at: 0)
+        XCTAssertEqual(pinRequests, [notes[1].id, notes[1].id])
+
+        let deleteIndex = try XCTUnwrap(menu.items.firstIndex { $0.title == "Удалить…" })
+        menu.performActionForItem(at: deleteIndex)
         XCTAssertEqual(deleted, notes[1].id)
-        scratchpad.deleteButton.performClick(nil)
-        XCTAssertEqual(deleted, notes[1].id)
-        XCTAssertEqual(selected, notes[1].id)
+        XCTAssertEqual(selections.count, 1)
+        view.menuWillOpen(menu)
+        XCTAssertTrue(view.isContextMenuOpen)
+        view.menuDidClose(menu)
+        XCTAssertFalse(view.isContextMenuOpen)
         note.button.keyDown(with: key(53))
         XCTAssertTrue(cancelled)
         XCTAssertTrue(scratchpad.button.isCurrent)
@@ -45,7 +74,7 @@ final class NotesCollectionTests: XCTestCase {
         var selected: UUID?
         let request = UUID()
         view.update(notes: notes, selectedNoteID: notes[0].id, focusRequest: request,
-                    onSelect: { selected = $0 }, onDelete: { _ in }, onCancel: {})
+                    onSelect: { selected = $0 }, onDelete: { _ in }, onTogglePin: { _ in }, onCancel: {})
         let window = attach(view)
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
@@ -68,8 +97,8 @@ final class NotesCollectionTests: XCTestCase {
         third.button.keyDown(with: key(126))
         XCTAssertTrue(window.firstResponder === first.button)
         XCTAssertTrue(first.button.nextKeyView === second.button)
-        XCTAssertTrue(second.button.nextKeyView === second.deleteButton)
-        XCTAssertTrue(second.deleteButton.nextKeyView === third.button)
+        XCTAssertTrue(second.button.nextKeyView === second.pinButton)
+        XCTAssertTrue(second.pinButton.nextKeyView === third.button)
         XCTAssertFalse(window.isVisible)
     }
 
@@ -78,7 +107,7 @@ final class NotesCollectionTests: XCTestCase {
         let notes = (0..<21).map { Note(body: "# Заметка \($0)\nДлинный фрагмент текста, который должен помещаться в плитке и обрезаться по её границе.") }
         let view = NotesCollectionView()
         view.update(notes: notes, selectedNoteID: notes[0].id, focusRequest: UUID(),
-                    onSelect: { _ in }, onDelete: { _ in }, onCancel: {})
+                    onSelect: { _ in }, onDelete: { _ in }, onTogglePin: { _ in }, onCancel: {})
         let window = attach(view)
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
@@ -109,7 +138,7 @@ final class NotesCollectionTests: XCTestCase {
         var request = UUID()
         func update() {
             view.update(notes: notes, selectedNoteID: notes[0].id, focusRequest: request,
-                        onSelect: { _ in }, onDelete: { _ in }, onCancel: {})
+                        onSelect: { _ in }, onDelete: { _ in }, onTogglePin: { _ in }, onCancel: {})
         }
         update()
         let window = attach(view)
@@ -152,6 +181,7 @@ final class NotesCollectionTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let scenarios: [(String, [Note], CGFloat)] = [
             ("notes-grid.png", fixtures(), 324),
+            ("notes-grid-pinned.png", pinnedFixtures(), 324),
             ("notes-grid-many.png", fixtures() + (1...12).map { Note(body: "# Заметка \($0)\nФрагмент текста") }, 324),
             ("notes-grid-narrow.png", fixtures(), 240),
             ("notes-grid-empty.png", [], 324)
@@ -159,7 +189,7 @@ final class NotesCollectionTests: XCTestCase {
         for (name, notes, width) in scenarios {
             let view = NotesCollectionView()
             view.update(notes: notes, selectedNoteID: notes.first?.id ?? UUID(), focusRequest: UUID(),
-                        onSelect: { _ in }, onDelete: { _ in }, onCancel: {})
+                        onSelect: { _ in }, onDelete: { _ in }, onTogglePin: { _ in }, onCancel: {})
             let window = attach(view, size: NSSize(width: width, height: 392))
             defer { window.close() }
             view.layoutSubtreeIfNeeded()
@@ -176,6 +206,12 @@ final class NotesCollectionTests: XCTestCase {
         [Note(id: Note.scratchpadID, body: "Позвонить в мастерскую\nЗаказать бумагу", isScratchpad: true),
          Note(body: "# На неделю\n- [ ] Забрать посылку\n- [x] Купить чай"),
          Note(body: "# Очень длинное название заметки, которое занимает несколько строк\nТекст заметки с **выделением** и ссылкой [проект](https://example.com).")]
+    }
+
+    private func pinnedFixtures() -> [Note] {
+        var notes = fixtures()
+        notes[1].isPinned = true
+        return notes
     }
 
     private func prepareApp() {

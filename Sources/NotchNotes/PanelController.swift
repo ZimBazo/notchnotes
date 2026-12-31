@@ -91,6 +91,7 @@ final class PanelController: NSObject, ObservableObject {
             if let editor = panel.firstResponder as? MarkdownTextView, editor.isShowingCommandMenu {
                 return event
             }
+            if self.isTrackingNoteContextMenu(in: panel.contentView) { return event }
             self.handleEscape()
             return nil
         }
@@ -219,6 +220,12 @@ final class PanelController: NSObject, ObservableObject {
         guard let editor = panel?.firstResponder as? MarkdownTextView, editor.isEditable else { return }
         if editor.hasMarkedText() { editor.unmarkText() }
         store.updateBody(editor.string, for: store.selectedNoteID)
+    }
+
+    private func isTrackingNoteContextMenu(in view: NSView?) -> Bool {
+        guard let view else { return false }
+        if let collection = view as? NotesCollectionView, collection.isContextMenuOpen { return true }
+        return view.subviews.contains { isTrackingNoteContextMenu(in: $0) }
     }
 
     private var attachedScreen: NSScreen? {

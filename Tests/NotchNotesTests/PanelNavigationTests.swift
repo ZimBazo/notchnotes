@@ -179,7 +179,7 @@ final class PanelNavigationTests: XCTestCase {
         let editor = try XCTUnwrap(descendants(of: view).compactMap { $0 as? MarkdownTextView }.first)
         let controls: [NSView] = collection.orderedIDs.flatMap { id in
             guard let tile = collection.tiles[id] else { return [NSView]() }
-            return tile.deleteButton.isHidden ? [tile.button] : [tile.button, tile.deleteButton]
+            return tile.pinButton.isHidden ? [tile.button] : [tile.button, tile.pinButton]
         }
         XCTAssertEqual(controls.count, 5)
         XCTAssertFalse(editor.isEditable)
@@ -193,15 +193,57 @@ final class PanelNavigationTests: XCTestCase {
             XCTAssertFalse(window.firstResponder === editor)
         }
         window.selectNextKeyView(nil)
-        XCTAssertTrue(window.firstResponder === picker, "Tab after the last delete control should return to the title")
+        XCTAssertTrue(window.firstResponder === picker, "Tab after the last pin control should return to the title")
         XCTAssertFalse(window.firstResponder === editor)
         window.selectPreviousKeyView(nil)
-        XCTAssertTrue(window.firstResponder === controls.last, "Shift+Tab from the title should return to the last delete control")
+        XCTAssertTrue(window.firstResponder === controls.last, "Shift+Tab from the title should return to the last pin control")
         for control in controls.dropLast().reversed() {
             window.selectPreviousKeyView(nil)
-            XCTAssertTrue(window.firstResponder === control, "Shift+Tab should follow the reverse tile and delete order")
+            XCTAssertTrue(window.firstResponder === control, "Shift+Tab should follow the reverse tile and pin order")
             XCTAssertFalse(window.firstResponder === editor)
         }
+        XCTAssertFalse(window.isVisible)
+    }
+
+    func testHostedPinReordersCollectionWithoutChangingSelectionOrLosingFocus() throws {
+        prepareApp()
+        let fixture = try makeFixture()
+        defer { fixture.cleanUp() }
+        let first = fixture.store.createNote()
+        fixture.store.updateSelectedBody("# Первая\nПервый текст")
+        let second = fixture.store.createNote()
+        fixture.store.updateSelectedBody("# Вторая\nВторой текст")
+        fixture.store.selectNote(Note.scratchpadID)
+        fixture.controller.toggleNotes()
+        let (view, window) = attach(fixture)
+        defer { window.close() }
+        settle(view)
+        let collection = try XCTUnwrap(descendants(of: view).compactMap { $0 as? NotesCollectionView }.first)
+        let firstTile = try XCTUnwrap(collection.tiles[first])
+        let secondTile = try XCTUnwrap(collection.tiles[second])
+        XCTAssertEqual(collection.orderedIDs, [Note.scratchpadID, second, first])
+        XCTAssertTrue(window.makeFirstResponder(firstTile.pinButton))
+
+        firstTile.pinButton.performClick(nil)
+        settle(view)
+        XCTAssertTrue(fixture.controller.isShowingNotes)
+        XCTAssertEqual(fixture.store.selectedNoteID, Note.scratchpadID)
+        XCTAssertEqual(collection.orderedIDs, [Note.scratchpadID, first, second])
+        XCTAssertTrue(collection.tiles[first] === firstTile)
+        XCTAssertTrue(firstTile.pinButton.isPinned)
+        XCTAssertTrue(window.firstResponder === firstTile.pinButton)
+        XCTAssertTrue(firstTile.pinButton.nextKeyView === secondTile.button)
+        window.selectNextKeyView(nil)
+        XCTAssertTrue(window.firstResponder === secondTile.button)
+
+        let menu = try XCTUnwrap(firstTile.button.menu)
+        let unpinIndex = try XCTUnwrap(menu.items.firstIndex { $0.title == "Открепить" })
+        menu.performActionForItem(at: unpinIndex)
+        settle(view)
+        XCTAssertTrue(fixture.controller.isShowingNotes)
+        XCTAssertEqual(fixture.store.selectedNoteID, Note.scratchpadID)
+        XCTAssertFalse(firstTile.pinButton.isPinned)
+        XCTAssertTrue(window.firstResponder === secondTile.button)
         XCTAssertFalse(window.isVisible)
     }
 

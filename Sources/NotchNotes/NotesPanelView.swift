@@ -115,6 +115,7 @@ struct NotesPanelView: View {
                         focusRequest: controller.focusRequest,
                         onSelect: controller.showNote,
                         onDelete: { noteToDelete = $0 },
+                        onTogglePin: store.togglePin,
                         onCancel: controller.closeNotes
                     )
                     .accessibilityLabel("Заметки")

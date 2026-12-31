@@ -8,27 +8,30 @@ struct NotesCollection: NSViewRepresentable {
     let focusRequest: UUID
     let onSelect: (UUID) -> Void
     let onDelete: (UUID) -> Void
+    let onTogglePin: (UUID) -> Void
     let onCancel: () -> Void
 
     func makeNSView(context: Context) -> NotesCollectionView { NotesCollectionView() }
 
     func updateNSView(_ view: NotesCollectionView, context: Context) {
         view.update(notes: notes, selectedNoteID: selectedNoteID, focusRequest: focusRequest,
-                    onSelect: onSelect, onDelete: onDelete, onCancel: onCancel)
+                    onSelect: onSelect, onDelete: onDelete, onTogglePin: onTogglePin, onCancel: onCancel)
     }
 }
 
-final class NotesCollectionView: NSScrollView {
+final class NotesCollectionView: NSScrollView, NSMenuDelegate {
     private let grid = NotesGridDocument()
     private let emptyLabel = NSTextField(wrappingLabelWithString: "Заметок пока нет. Нажмите +, чтобы создать заметку.")
     private(set) var tiles: [UUID: NoteTileView] = [:]
     private(set) var orderedIDs: [UUID] = []
     private(set) var columnCount = 2
+    private(set) var isContextMenuOpen = false
     private var selectedNoteID: UUID?
     private var lastFocusRequest: UUID?
     private var needsCollectionFocus = false
     private var onSelect: ((UUID) -> Void)?
     private var onDelete: ((UUID) -> Void)?
+    private var onTogglePin: ((UUID) -> Void)?
     private var onCancel: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
@@ -51,12 +54,15 @@ final class NotesCollectionView: NSScrollView {
 
     func update(notes: [Note], selectedNoteID: UUID, focusRequest: UUID,
                 onSelect: @escaping (UUID) -> Void, onDelete: @escaping (UUID) -> Void,
+                onTogglePin: @escaping (UUID) -> Void,
                 onCancel: @escaping () -> Void) {
+        let previousOrder = orderedIDs
         let focusedID = tiles.first { _, tile in
-            window?.firstResponder === tile.button || window?.firstResponder === tile.deleteButton
+            window?.firstResponder === tile.button || window?.firstResponder === tile.pinButton
         }?.key
         self.onSelect = onSelect
         self.onDelete = onDelete
+        self.onTogglePin = onTogglePin
         self.onCancel = onCancel
         self.selectedNoteID = selectedNoteID
         let ids = Set(notes.map(\.id))
@@ -74,12 +80,17 @@ final class NotesCollectionView: NSScrollView {
                 grid.addSubview(tile)
             }
             tile.update(note: note, isCurrent: note.id == selectedNoteID)
+            tile.contextMenu.delegate = self
             tile.button.onActivate = { [weak self] in self?.onSelect?(note.id) }
-            tile.deleteButton.onActivate = { [weak self] in
+            tile.pinButton.onActivate = { [weak self] in
+                guard !note.isScratchpad else { return }
+                self?.onTogglePin?(note.id)
+            }
+            tile.onDelete = { [weak self] in
                 guard !note.isScratchpad else { return }
                 self?.onDelete?(note.id)
             }
-            for button in [tile.button, tile.deleteButton] {
+            for button in [tile.button, tile.pinButton] {
                 button.onCancel = { [weak self] in self?.onCancel?() }
                 button.onMove = { [weak self] keyCode in self?.moveFocus(from: note.id, keyCode: keyCode) }
             }
@@ -93,8 +104,14 @@ final class NotesCollectionView: NSScrollView {
         }
         needsLayout = true
         layoutSubtreeIfNeeded()
+        if previousOrder != orderedIDs, let focusedID, let tile = tiles[focusedID] {
+            tile.scrollToVisible(tile.bounds)
+        }
         focusCollectionIfNeeded()
     }
+
+    func menuWillOpen(_ menu: NSMenu) { isContextMenuOpen = true }
+    func menuDidClose(_ menu: NSMenu) { isContextMenuOpen = false }
 
     override func layout() {
         super.layout()
@@ -114,7 +131,7 @@ final class NotesCollectionView: NSScrollView {
                                 y: CGFloat(index / columnCount) * (height + gap), width: tileWidth, height: height)
             tile.layoutSubtreeIfNeeded()
             focusOrder.append(tile.button)
-            if !tile.deleteButton.isHidden { focusOrder.append(tile.deleteButton) }
+            if !tile.pinButton.isHidden { focusOrder.append(tile.pinButton) }
         }
         for (index, view) in focusOrder.enumerated() {
             view.nextKeyView = index + 1 < focusOrder.count ? focusOrder[index + 1] : nil
@@ -166,15 +183,25 @@ private final class NotesGridDocument: NSView {
 
 final class NoteTileView: NSView {
     let button = NoteTileButton()
-    let deleteButton = NoteTileDeleteButton()
+    let pinButton = NoteTilePinButton()
+    let contextMenu = NSMenu(title: "Заметка")
+    var onDelete: (() -> Void)?
     let noteID: UUID
+    private let pinMenuItem = NSMenuItem(title: "Закрепить", action: #selector(togglePin), keyEquivalent: "")
+    private let deleteMenuItem = NSMenuItem(title: "Удалить…", action: #selector(deleteNote), keyEquivalent: "")
     override var isFlipped: Bool { true }
 
     init(noteID: UUID) {
         self.noteID = noteID
         super.init(frame: .zero)
         addSubview(button)
-        addSubview(deleteButton)
+        addSubview(pinButton)
+        contextMenu.autoenablesItems = false
+        pinMenuItem.target = self
+        deleteMenuItem.target = self
+        contextMenu.addItem(pinMenuItem)
+        contextMenu.addItem(.separator())
+        contextMenu.addItem(deleteMenuItem)
         setAccessibilityElement(false)
     }
 
@@ -184,22 +211,36 @@ final class NoteTileView: NSView {
         button.noteTitle = note.title
         button.excerpt = Self.excerpt(for: note)
         button.isCurrent = isCurrent
-        button.hasDeleteButton = !note.isScratchpad
+        button.hasPinButton = !note.isScratchpad
         button.setAccessibilityLabel(note.title)
-        button.setAccessibilityValue(isCurrent ? "Текущая заметка" : "")
-        button.setAccessibilityHelp(button.excerpt)
+        button.setAccessibilityValue([isCurrent ? "Текущая заметка" : nil,
+                                      note.isPinned ? "Закреплена" : nil].compactMap { $0 }.joined(separator: ". "))
+        button.setAccessibilityHelp(note.isScratchpad ? button.excerpt : button.excerpt + ". Действия с заметкой: Shift+F10.")
         button.toolTip = "Открыть: \(note.title)"
-        deleteButton.isHidden = note.isScratchpad
-        deleteButton.isEnabled = !note.isScratchpad
-        deleteButton.setAccessibilityLabel("Удалить заметку «\(note.title)»")
-        deleteButton.toolTip = "Удалить заметку…"
+        pinButton.isPinned = note.isPinned
+        pinButton.isHidden = note.isScratchpad
+        pinButton.isEnabled = !note.isScratchpad
+        let pinAction = note.isPinned ? "Открепить" : "Закрепить"
+        pinButton.setAccessibilityLabel("\(pinAction) заметку «\(note.title)»")
+        pinButton.setAccessibilityValue(note.isPinned ? "Закреплена" : "Не закреплена")
+        pinButton.toolTip = "\(pinAction) заметку"
+        pinMenuItem.title = pinAction
+        pinMenuItem.state = note.isPinned ? .on : .off
+        pinMenuItem.isEnabled = !note.isScratchpad
+        deleteMenuItem.isEnabled = !note.isScratchpad
+        button.menu = note.isScratchpad ? nil : contextMenu
+        pinButton.menu = button.menu
         button.needsDisplay = true
+        pinButton.needsDisplay = true
     }
+
+    @objc private func togglePin() { if pinButton.isEnabled { pinButton.performClick(nil) } }
+    @objc private func deleteNote() { if deleteMenuItem.isEnabled { onDelete?() } }
 
     override func layout() {
         super.layout()
         button.frame = bounds
-        deleteButton.frame = NSRect(x: max(0, bounds.width - 32), y: 4, width: 28, height: 28)
+        pinButton.frame = NSRect(x: max(0, bounds.width - 32), y: 4, width: 28, height: 28)
     }
 
     static func excerpt(for note: Note) -> String {
@@ -250,6 +291,10 @@ class CollectionActionButton: NSButton {
     @objc private func activate() { onActivate?() }
 
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 109, event.modifierFlags.contains(.shift), let menu {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY), in: self)
+            return
+        }
         switch event.keyCode {
         case 36, 49, 76: performClick(nil)
         case 53: onCancel?()
@@ -287,7 +332,7 @@ final class NoteTileButton: CollectionActionButton {
     var noteTitle = ""
     var excerpt = ""
     var isCurrent = false
-    var hasDeleteButton = true
+    var hasPinButton = true
 
     override func draw(_ dirtyRect: NSRect) {
         let pressed = cell?.isHighlighted == true
@@ -300,7 +345,7 @@ final class NoteTileButton: CollectionActionButton {
         path.stroke()
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byWordWrapping
-        let titleRect = NSRect(x: 12, y: 13, width: max(0, bounds.width - (hasDeleteButton ? 44 : 24)), height: 34)
+        let titleRect = NSRect(x: 12, y: 13, width: max(0, bounds.width - (hasPinButton ? 44 : 24)), height: 34)
         (noteTitle as NSString).draw(with: titleRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: [
             .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
             .foregroundColor: NSColor(white: 0.92, alpha: 1), .paragraphStyle: paragraph
@@ -313,7 +358,9 @@ final class NoteTileButton: CollectionActionButton {
     }
 }
 
-final class NoteTileDeleteButton: CollectionActionButton {
+final class NoteTilePinButton: CollectionActionButton {
+    var isPinned = false
+
     override func draw(_ dirtyRect: NSRect) {
         let pressed = cell?.isHighlighted == true
         let focused = window?.firstResponder === self
@@ -327,11 +374,11 @@ final class NoteTileDeleteButton: CollectionActionButton {
             path.lineWidth = 1
             path.stroke()
         }
-        let image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)?
+        let image = NSImage(systemSymbolName: isPinned ? "pin.fill" : "pin", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
                 .applying(.init(paletteColors: [NSColor(white: 0.92, alpha: 1)])))
         image?.draw(in: NSRect(x: 8, y: 7, width: 12, height: 14), from: .zero,
-                    operation: .sourceOver, fraction: isHovered || focused || pressed ? 1 : 0.65,
+                    operation: .sourceOver, fraction: isPinned || isHovered || focused || pressed ? 1 : 0.65,
                     respectFlipped: true, hints: nil)
     }
 }
