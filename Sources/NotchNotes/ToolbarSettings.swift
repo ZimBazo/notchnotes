@@ -32,11 +32,11 @@ final class SettingsWindowController: NSWindowController {
         )
         window.title = "Настройки NotchNotes"
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .darkAqua)
         let content = SettingsContentView(preferences: preferences)
         window.contentView = content
         window.initialFirstResponder = content.previewToggle
-        window.center()
+        if !window.setFrameUsingName("NotchNotes.Settings") { window.center() }
+        window.setFrameAutosaveName("NotchNotes.Settings")
         super.init(window: window)
     }
 
@@ -62,14 +62,9 @@ final class SettingsContentView: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: 380, height: 140))
         let heading = NSTextField(labelWithString: "Кнопки панели")
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
-        let ink = NSColor(white: 0.92, alpha: 1)
-        heading.textColor = ink
+        heading.textColor = .labelColor
         for button in [previewToggle, collapseToggle] {
-            button.contentTintColor = ink
-            button.attributedTitle = NSAttributedString(string: button.title, attributes: [
-                .font: NSFont.systemFont(ofSize: 13),
-                .foregroundColor: ink
-            ])
+            button.font = .systemFont(ofSize: NSFont.systemFontSize)
         }
         previewToggle.toolTip = "Показывать кнопку просмотра Markdown в панели"
         collapseToggle.toolTip = "Показывать кнопку скрытия панели"

@@ -9,14 +9,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: PanelController!
     private var statusItem: NSStatusItem!
     private let toolbarPreferences = ToolbarPreferences()
+    private let textPreferences = DocumentTextPreferences()
+    private var panelCommands: PanelCommands!
     private var settingsWindowController: SettingsWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        installApplicationMenu()
         let storagePath = ProcessInfo.processInfo.environment["NOTCHNOTES_DATA_FILE"]
         store = NotesStore(fileURL: storagePath.map { URL(fileURLWithPath: $0) })
-        panel = PanelController(store: store, toolbarPreferences: toolbarPreferences)
+        panel = PanelController(store: store, toolbarPreferences: toolbarPreferences, textPreferences: textPreferences)
+        panelCommands = PanelCommands(controller: panel, textPreferences: textPreferences)
+        installApplicationMenu()
         installStatusItem()
         panel.start()
     }
@@ -40,12 +43,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let noteMenu = NSMenu(title: "Заметка")
         let newNote = noteMenu.addItem(withTitle: "Новая заметка", action: #selector(createNote), keyEquivalent: "n")
         newNote.target = self
-        let preview = noteMenu.addItem(withTitle: "Редактирование / чтение", action: #selector(toggleMarkdownPreview), keyEquivalent: "m")
-        preview.keyEquivalentModifierMask = [.command, .shift]
-        preview.target = self
-        let source = noteMenu.addItem(withTitle: "Показать / скрыть исходный Markdown", action: #selector(toggleMarkdownSource), keyEquivalent: "m")
-        source.keyEquivalentModifierMask = [.command, .option]
-        source.target = self
         noteMenu.addItem(withTitle: "Отметить задачу", action: #selector(MarkdownTextView.toggleCurrentTask(_:)), keyEquivalent: "\r")
         noteItem.submenu = noteMenu
         menu.addItem(noteItem)
@@ -62,6 +59,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "Выбрать всё", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         menu.addItem(editItem)
+
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "Вид")
+        for command in [PanelCommands.Command.togglePanel, .toggleNotes, .togglePin] {
+            viewMenu.addItem(panelCommands.item(command))
+        }
+        viewMenu.addItem(.separator())
+        for command in [PanelCommands.Command.togglePreview, .toggleSource] {
+            viewMenu.addItem(panelCommands.item(command))
+        }
+        viewMenu.addItem(.separator())
+        for command in [PanelCommands.Command.largerText, .smallerText, .resetText] {
+            viewMenu.addItem(panelCommands.item(command))
+        }
+        viewMenu.addItem(.separator())
+        let edgeItem = NSMenuItem(title: "Край экрана", action: nil, keyEquivalent: "")
+        edgeItem.submenu = panelCommands.edgeMenu()
+        viewMenu.addItem(edgeItem)
+        let sizeItem = NSMenuItem(title: "Размер панели", action: nil, keyEquivalent: "")
+        sizeItem.submenu = PanelSizeMenu(controller: panel)
+        viewMenu.addItem(sizeItem)
+        viewItem.submenu = viewMenu
+        menu.addItem(viewItem)
         NSApp.mainMenu = menu
     }
 
@@ -70,19 +90,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.title = "NotchNotes"
         statusItem.button?.toolTip = "Заметки у края экрана"
         let menu = NSMenu()
-        let toggle = menu.addItem(withTitle: "Открыть / скрыть заметки", action: #selector(togglePanel), keyEquivalent: "")
-        toggle.target = self
-        let shortcut = menu.addItem(withTitle: "⌃⌥Пробел", action: nil, keyEquivalent: "")
-        shortcut.isEnabled = false
+        menu.addItem(panelCommands.item(.togglePanel))
+        menu.addItem(panelCommands.item(.toggleNotes))
+        menu.addItem(panelCommands.item(.togglePin))
         menu.addItem(.separator())
-        let side = NSMenu(title: "Край экрана")
-        for (title, action) in [("Справа", #selector(moveRight)), ("Слева", #selector(moveLeft))] {
-            let item = side.addItem(withTitle: title, action: action, keyEquivalent: "")
-            item.target = self
-        }
         let edgeItem = NSMenuItem(title: "Край экрана", action: nil, keyEquivalent: "")
-        edgeItem.submenu = side
+        edgeItem.submenu = panelCommands.edgeMenu()
         menu.addItem(edgeItem)
+        let sizeItem = NSMenuItem(title: "Размер панели", action: nil, keyEquivalent: "")
+        sizeItem.submenu = PanelSizeMenu(controller: panel)
+        menu.addItem(sizeItem)
+        let textSizeItem = NSMenuItem(title: "Размер текста", action: nil, keyEquivalent: "")
+        textSizeItem.submenu = panelCommands.textSizeMenu()
+        menu.addItem(textSizeItem)
         menu.addItem(.separator())
         let settings = menu.addItem(withTitle: "Настройки…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
@@ -93,18 +113,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
     }
 
-    @objc private func togglePanel() { panel.toggle() }
     @objc private func createNote() { panel.createNote() }
-    @objc private func toggleMarkdownPreview() { panel.toggleMarkdownPreview() }
-    @objc private func toggleMarkdownSource() { panel.toggleMarkdownSource() }
     @objc private func showSettings() {
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(preferences: toolbarPreferences)
         }
         settingsWindowController?.show()
     }
-    @objc private func moveRight() { panel.setEdge(.right) }
-    @objc private func moveLeft() { panel.setEdge(.left) }
     @objc private func revealStorage() {
         do {
             if !FileManager.default.fileExists(atPath: store.fileURL.path), store.canWriteToDisk {

@@ -7,19 +7,42 @@ struct NotesPanelView: View {
     @ObservedObject var store: NotesStore
     @ObservedObject var controller: PanelController
     @ObservedObject var toolbarPreferences: ToolbarPreferences
+    @ObservedObject private var textPreferences: DocumentTextPreferences
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var noteToDelete: UUID?
 
     private let ink = Color(white: 0.92)
     private let secondaryInk = Color(white: 0.58)
 
+    init(store: NotesStore, controller: PanelController, toolbarPreferences: ToolbarPreferences) {
+        self.store = store
+        self.controller = controller
+        self.toolbarPreferences = toolbarPreferences
+        textPreferences = controller.textPreferences
+    }
+
     var body: some View {
-        ZStack {
-            EdgeSurface(edge: controller.edge).fill(.black)
-            if controller.isExpanded {
-                editorPanel
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 22)
-            } else {
+        ZStack(alignment: controller.edge == .right ? .trailing : .leading) {
+            EdgeSurface(edge: controller.edge)
+                .fill(.black)
+                .overlay {
+                    if contrast == .increased {
+                        EdgeSurface(edge: controller.edge)
+                            .stroke(Color(white: 0.72), lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+            editorPanel
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
+                .frame(width: controller.contentSize.width, height: controller.contentSize.height)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: controller.edge == .right ? .trailing : .leading)
+                .opacity(controller.contentOpacity)
+                .disabled(!controller.isExpanded)
+                .allowsHitTesting(controller.isExpanded)
+                .accessibilityHidden(!controller.isExpanded)
+            if controller.showsCollapsedTab {
                 Button(action: controller.expand) {
                     Capsule()
                         .fill(secondaryInk)
@@ -32,6 +55,7 @@ struct NotesPanelView: View {
                 .accessibilityLabel("Открыть заметки")
             }
         }
+        .clipShape(EdgeSurface(edge: controller.edge))
         .foregroundStyle(ink)
         .preferredColorScheme(.dark)
         .confirmationDialog("Удалить заметку?", isPresented: Binding(
@@ -64,14 +88,16 @@ struct NotesPanelView: View {
 
             if toolbarPreferences.showsPreviewButton {
                 actionButton(controller.isPreviewingMarkdown ? "Редактировать Markdown (⇧⌘M)" : "Просмотр Markdown (⇧⌘M)",
-                             symbol: controller.isPreviewingMarkdown ? "pencil" : "eye") {
+                             symbol: controller.isPreviewingMarkdown ? "pencil" : "eye",
+                             isSelected: controller.isPreviewingMarkdown) {
                     controller.toggleMarkdownPreview()
                 }
                 .accessibilityValue(controller.isPreviewingMarkdown ? "Просмотр" : "Редактирование")
             }
 
             actionButton(controller.isPinned ? "Открепить панель" : "Закрепить панель",
-                         symbol: controller.isPinned ? "pin.fill" : "pin") {
+                         symbol: controller.isPinned ? "pin.fill" : "pin",
+                         isSelected: controller.isPinned) {
                 controller.isPinned.toggle()
             }
             .accessibilityValue(controller.isPinned ? "Закреплена" : "Не закреплена")
@@ -90,7 +116,7 @@ struct NotesPanelView: View {
             ZStack(alignment: .topLeading) {
                 if store.selectedNote.body.isEmpty && !controller.isPreviewingMarkdown && !controller.isShowingNotes {
                     Text("Записать мысль…")
-                        .font(.system(size: 16))
+                        .font(.system(size: textPreferences.pointSize))
                         .foregroundStyle(secondaryInk)
                         .padding(.top, 9)
                         .allowsHitTesting(false)
@@ -101,7 +127,8 @@ struct NotesPanelView: View {
                     noteID: store.selectedNoteID,
                     focusRequest: controller.focusRequest,
                     isEditing: !controller.isPreviewingMarkdown && !controller.isShowingNotes,
-                    showsSource: controller.isShowingMarkdownSource
+                    showsSource: controller.isShowingMarkdownSource,
+                    bodyFontSize: textPreferences.pointSize
                 )
                 .opacity(controller.isPreviewingMarkdown || controller.isShowingNotes ? 0 : 1)
                 .allowsHitTesting(!controller.isPreviewingMarkdown && !controller.isShowingNotes)
@@ -119,22 +146,28 @@ struct NotesPanelView: View {
                         onCancel: controller.closeNotes
                     )
                     .accessibilityLabel("Заметки")
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
                 } else if controller.isPreviewingMarkdown {
                     if store.selectedNote.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text("Заметка пока пуста. Нажмите ⇧⌘M, чтобы начать писать.")
-                            .font(.system(size: 16))
+                            .font(.system(size: textPreferences.pointSize))
                             .foregroundStyle(secondaryInk)
                             .padding(.top, 9)
+                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     } else {
                         MarkdownPreview(
                             source: bodyBinding(for: store.selectedNoteID),
                             noteID: store.selectedNoteID,
-                            focusRequest: controller.focusRequest
+                            focusRequest: controller.focusRequest,
+                            bodyFontSize: textPreferences.pointSize
                         )
+                        .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .modifier(PanelContentMotion(isShowingNotes: controller.isShowingNotes,
+                                         isPreviewingMarkdown: controller.isPreviewingMarkdown))
 
             if let message = store.errorMessage {
                 ScrollView {
@@ -168,40 +201,64 @@ struct NotesPanelView: View {
         )
     }
 
-    private func actionButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+    private func actionButton(_ title: String, symbol: String, isSelected: Bool = false,
+                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .medium))
                 .frame(width: 34, height: 36)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(QuietButtonStyle())
+        .buttonStyle(QuietButtonStyle(isSelected: isSelected))
         .help(title)
         .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct PanelContentMotion: ViewModifier {
+    let isShowingNotes: Bool
+    let isPreviewingMarkdown: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isShowingNotes)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isPreviewingMarkdown)
     }
 }
 
 private struct QuietButtonStyle: ButtonStyle {
+    let isSelected: Bool
+
     func makeBody(configuration: Configuration) -> some View {
-        QuietButtonAppearance(configuration: configuration)
+        QuietButtonAppearance(configuration: configuration, isSelected: isSelected)
     }
 }
 
 private struct QuietButtonAppearance: View {
     let configuration: ButtonStyleConfiguration
+    let isSelected: Bool
     @Environment(\.isFocused) private var isFocused
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlActiveState) private var activeState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var isHovered = false
 
     var body: some View {
+        let showsFocus = isEnabled && isFocused && activeState == .key
         configuration.label
-            .foregroundStyle(Color(white: configuration.isPressed || isHovered ? 1 : 0.65))
-            .background(Color(white: configuration.isPressed ? 0.18 : isHovered ? 0.10 : 0))
+            .foregroundStyle(Color(white: !isEnabled ? 0.40 : configuration.isPressed || isHovered || isSelected ? 1 : 0.65))
+            .background(Color(white: !isEnabled ? 0 : configuration.isPressed ? 0.18 : isHovered || isSelected ? 0.10 : 0))
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay {
                 RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(isFocused ? Color(white: 0.7) : .clear, lineWidth: 1)
+                    .strokeBorder(showsFocus ? .white : contrast == .increased ? Color(white: 0.65) : .clear,
+                                  lineWidth: showsFocus ? 2 : 1)
             }
             .onHover { isHovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: isHovered)
     }
 }
 
@@ -236,6 +293,8 @@ private struct LiveMarkdownEditor: NSViewRepresentable {
     let focusRequest: UUID
     let isEditing: Bool
     let showsSource: Bool
+    let bodyFontSize: CGFloat
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -248,8 +307,9 @@ private struct LiveMarkdownEditor: NSViewRepresentable {
         scroll.scrollerStyle = .overlay
 
         let editor = MarkdownTextView()
-        editor.isEditable = isEditing
-        editor.isSelectable = isEditing
+        editor.bodyFontSize = bodyFontSize
+        editor.isEditable = isEditing && isEnabled
+        editor.isSelectable = isEditing && isEnabled
         editor.showsSource = showsSource
         editor.onTextChange = { [weak coordinator = context.coordinator] value in
             coordinator?.parent.text = value
@@ -262,10 +322,13 @@ private struct LiveMarkdownEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let editor = scroll.documentView as? MarkdownTextView else { return }
         let coordinator = context.coordinator
-        let becameEditable = isEditing && !coordinator.parent.isEditing
+        let canEdit = isEditing && isEnabled
+        let becameEditable = canEdit && !coordinator.wasEditable
+        coordinator.wasEditable = canEdit
         coordinator.parent = self
-        editor.isEditable = isEditing
-        editor.isSelectable = isEditing
+        editor.bodyFontSize = bodyFontSize
+        editor.isEditable = canEdit
+        editor.isSelectable = canEdit
         editor.showsSource = showsSource
         if coordinator.noteID != noteID {
             editor.undoManager?.removeAllActions()
@@ -274,7 +337,7 @@ private struct LiveMarkdownEditor: NSViewRepresentable {
             editor.setSelectedRange(NSRange(location: 0, length: 0))
             editor.scrollToBeginningOfDocument(nil)
             coordinator.noteID = noteID
-            if isEditing {
+            if canEdit {
                 DispatchQueue.main.async {
                     if editor.isEditable { editor.window?.makeFirstResponder(editor) }
                 }
@@ -285,7 +348,7 @@ private struct LiveMarkdownEditor: NSViewRepresentable {
         }
         if coordinator.focusRequest != focusRequest || becameEditable {
             coordinator.focusRequest = focusRequest
-            if isEditing {
+            if canEdit {
                 DispatchQueue.main.async {
                     if editor.isEditable { editor.window?.makeFirstResponder(editor) }
                 }
@@ -297,6 +360,7 @@ private struct LiveMarkdownEditor: NSViewRepresentable {
         var parent: LiveMarkdownEditor
         var noteID: UUID
         var focusRequest: UUID?
+        var wasEditable = false
 
         init(_ parent: LiveMarkdownEditor) {
             self.parent = parent

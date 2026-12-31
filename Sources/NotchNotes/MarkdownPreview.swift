@@ -6,6 +6,8 @@ struct MarkdownPreview: NSViewRepresentable {
     @Binding var source: String
     let noteID: UUID
     let focusRequest: UUID
+    var bodyFontSize: CGFloat = 16
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -19,7 +21,7 @@ struct MarkdownPreview: NSViewRepresentable {
 
         let textView = TaskPreviewTextView(frame: .zero)
         textView.isEditable = false
-        textView.isSelectable = true
+        textView.isInteractionEnabled = isEnabled
         textView.drawsBackground = false
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
@@ -49,21 +51,35 @@ struct MarkdownPreview: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let textView = scroll.documentView as? TaskPreviewTextView else { return }
         let coordinator = context.coordinator
+        let becameEnabled = isEnabled && !textView.isInteractionEnabled
         coordinator.parent = self
+        coordinator.isEnabled = isEnabled
+        textView.isInteractionEnabled = isEnabled
         let noteChanged = coordinator.noteID != noteID
-        if coordinator.source != source || noteChanged {
-            textView.show(MarkdownRenderer.render(source))
+        if coordinator.source != source || noteChanged || coordinator.bodyFontSize != bodyFontSize {
+            let selection = textView.selectedRange()
+            textView.bodyFontSize = bodyFontSize
+            textView.show(MarkdownRenderer.render(source, bodyFontSize: bodyFontSize))
             textView.sizeToFit()
             coordinator.source = source
             coordinator.noteID = noteID
+            coordinator.bodyFontSize = bodyFontSize
             if noteChanged {
                 textView.setSelectedRange(NSRange(location: 0, length: 0))
                 textView.scrollToBeginningOfDocument(nil)
+            } else {
+                let length = (textView.string as NSString).length
+                textView.setSelectedRange(NSRange(location: min(selection.location, length),
+                                                  length: min(selection.length, max(0, length - selection.location))))
             }
         }
-        if coordinator.focusRequest != focusRequest {
+        if coordinator.focusRequest != focusRequest || becameEnabled {
             coordinator.focusRequest = focusRequest
-            DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
+            if isEnabled {
+                DispatchQueue.main.async {
+                    if textView.isInteractionEnabled { textView.window?.makeFirstResponder(textView) }
+                }
+            }
         }
     }
 
@@ -72,11 +88,14 @@ struct MarkdownPreview: NSViewRepresentable {
         var source: String?
         var noteID: UUID?
         var focusRequest: UUID?
+        var bodyFontSize: CGFloat?
+        var isEnabled = false
 
         init(_ parent: MarkdownPreview) { self.parent = parent }
 
         func toggleTask(at location: Int) {
-            guard let changed = MarkdownDocument(parent.source).togglingTask(atUTF16Offset: location) else { return }
+            guard isEnabled,
+                  let changed = MarkdownDocument(parent.source).togglingTask(atUTF16Offset: location) else { return }
             parent.source = changed
         }
     }
@@ -84,7 +103,17 @@ struct MarkdownPreview: NSViewRepresentable {
 
 private final class TaskPreviewTextView: NSTextView {
     var onToggleTask: ((Int) -> Void)?
+    var bodyFontSize: CGFloat = 16
+    var isInteractionEnabled = true {
+        didSet {
+            isSelectable = isInteractionEnabled
+            for control in taskControls { control.button.isEnabled = isInteractionEnabled }
+        }
+    }
     private var taskControls: [(range: NSRange, button: NSButton)] = []
+
+    override var acceptsFirstResponder: Bool { isInteractionEnabled && super.acceptsFirstResponder }
+    override var canBecomeKeyView: Bool { isInteractionEnabled && super.canBecomeKeyView }
 
     func show(_ rendered: NSAttributedString) {
         var availableButtons = Dictionary(uniqueKeysWithValues: taskControls.map { ($0.button.tag, $0.button) })
@@ -105,6 +134,7 @@ private final class TaskPreviewTextView: NSTextView {
                 addSubview(button)
             }
             button.tag = location
+            button.isEnabled = isInteractionEnabled
             button.state = checked ? .on : .off
             button.setAccessibilityLabel(label.isEmpty ? "Задача без текста" : label)
             button.setAccessibilityHelp(checked ? "Снять отметку задачи" : "Отметить задачу")
@@ -125,10 +155,12 @@ private final class TaskPreviewTextView: NSTextView {
             guard glyphs.length > 0 else { continue }
             let glyphRect = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
             let lineRect = layoutManager.lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let controlSize = max(20, 22 * bodyFontSize / 16)
+            control.button.controlSize = bodyFontSize >= 24 ? .large : .regular
             control.button.frame = NSRect(
                 x: textContainerOrigin.x + glyphRect.minX - 1,
-                y: textContainerOrigin.y + lineRect.minY + max(0, (lineRect.height - 18) / 2),
-                width: 18, height: 18
+                y: textContainerOrigin.y + lineRect.minY + max(0, (lineRect.height - controlSize) / 2),
+                width: controlSize, height: controlSize
             )
         }
     }
@@ -142,6 +174,7 @@ private final class TaskPreviewTextView: NSTextView {
     }
 
     @objc private func toggleTask(_ sender: NSButton) {
+        guard isInteractionEnabled, sender.isEnabled else { return }
         onToggleTask?(sender.tag)
     }
 }

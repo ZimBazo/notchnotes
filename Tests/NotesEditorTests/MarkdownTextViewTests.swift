@@ -5,6 +5,61 @@ import XCTest
 
 @MainActor
 final class MarkdownTextViewTests: XCTestCase {
+    func testDocumentZoomPreservesSourceSelectionAndTypingUndoAndScalesTasks() throws {
+        let source = "# Heading\n\n- [ ] Tea\n\nBody `code`"
+        let editor = makeEditor(source)
+        let window = attachToWindow(editor)
+        defer { window.close() }
+        editor.setSelectedRange(NSRange(location: (source as NSString).length, length: 0))
+        editor.insertText("!", replacementRange: editor.selectedRange())
+        editor.breakUndoCoalescing()
+        let selection = NSRange(location: (source as NSString).range(of: "Body").location, length: 4)
+        editor.setSelectedRange(selection)
+        var sourceUpdates = 0
+        editor.onTextChange = { _ in sourceUpdates += 1 }
+        editor.bodyFontSize = 32
+        editor.layoutSubtreeIfNeeded()
+        XCTAssertEqual(editor.string, source + "!")
+        XCTAssertEqual(editor.selectedRange(), selection)
+        XCTAssertEqual(sourceUpdates, 0)
+        let storage = try XCTUnwrap(editor.textStorage)
+        let heading = try XCTUnwrap(storage.attribute(.font, at: 2, effectiveRange: nil) as? NSFont)
+        let body = try XCTUnwrap(storage.attribute(.font, at: selection.location, effectiveRange: nil) as? NSFont)
+        let codeRange = (source as NSString).range(of: "code")
+        let code = try XCTUnwrap(storage.attribute(.font, at: codeRange.location, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(heading.pointSize, 52)
+        XCTAssertEqual(body.pointSize, 32)
+        XCTAssertEqual(code.pointSize, 28)
+        let task = try XCTUnwrap(MarkdownDocument(source).tasks.first)
+        let button = try XCTUnwrap(editor.subviews.compactMap { $0 as? NSButton }.first)
+        XCTAssertEqual(button.frame.size, NSSize(width: 44, height: 44))
+        let manager = try XCTUnwrap(editor.layoutManager)
+        let glyph = manager.glyphIndexForCharacter(at: task.contentRange.location)
+        let row = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        XCTAssertEqual(button.frame.midY, editor.textContainerOrigin.y + row.midY, accuracy: 0.5)
+        editor.undoManager?.undo()
+        XCTAssertEqual(editor.string, source)
+        XCTAssertEqual(editor.bodyFontSize, 32)
+    }
+
+    func testChangingTextSizeDuringCompositionWaitsForCommit() throws {
+        let editor = makeEditor("Body ")
+        let window = attachToWindow(editor)
+        defer { window.close() }
+        editor.setSelectedRange(NSRange(location: 5, length: 0))
+        editor.setMarkedText("日本語", selectedRange: NSRange(location: 3, length: 0), replacementRange: editor.selectedRange())
+        let markedRange = editor.markedRange()
+        editor.bodyFontSize = 32
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertEqual(editor.markedRange(), markedRange)
+        XCTAssertEqual(editor.string, "Body 日本語")
+        editor.unmarkText()
+        let font = try XCTUnwrap(editor.textStorage?.attribute(.font, at: 5, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(font.pointSize, 32)
+        XCTAssertEqual(editor.string, "Body 日本語")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 8, length: 0))
+    }
+
     func testLiveFormattingKeepsExactSourceAndRevealsSyntaxOnActiveLine() throws {
         let source = "# Заголовок 📝\n**Жирный** и *курсив*\nПоследняя строка"
         let editor = makeEditor(source)

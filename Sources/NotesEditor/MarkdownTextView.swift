@@ -15,7 +15,19 @@ public final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSLayoutMan
     public var showsSource = false {
         didSet { if oldValue != showsSource { refreshPresentation() } }
     }
+    public var bodyFontSize: CGFloat {
+        get { preferredBodyFontSize }
+        set {
+            let size = newValue.isFinite ? min(32, max(12, newValue)) : 16
+            guard preferredBodyFontSize != size else { return }
+            preferredBodyFontSize = size
+            refreshPresentation(reparse: false)
+            if !hasMarkedText() { sizeToFit() }
+        }
+    }
 
+    private var preferredBodyFontSize: CGFloat = 16
+    private var textScale: CGFloat { bodyFontSize / 16 }
     private var document = MarkdownDocument("")
     private var hiddenSyntax: [NSRange] = []
     private var taskButtons: [Int: TaskCheckbox] = [:]
@@ -180,10 +192,10 @@ public final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSLayoutMan
         if reparse || document.source != string { document = MarkdownDocument(string) }
         let fullRange = NSRange(location: 0, length: storage.length)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 5
-        paragraph.minimumLineHeight = 22
+        paragraph.lineSpacing = 5 * textScale
+        paragraph.minimumLineHeight = 22 * textScale
         let base: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 16), .foregroundColor: ink, .paragraphStyle: paragraph
+            .font: NSFont.systemFont(ofSize: bodyFontSize), .foregroundColor: ink, .paragraphStyle: paragraph
         ]
         storage.beginEditing()
         storage.setAttributes(base, range: fullRange)
@@ -194,10 +206,10 @@ public final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSLayoutMan
                 let active = isActive(line, selection: selection)
                 if let level = line.headingLevel {
                     let sizes: [CGFloat] = [26, 23, 20, 18, 17, 16]
-                    storage.addAttribute(.font, value: NSFont.systemFont(ofSize: sizes[min(5, level - 1)], weight: .semibold), range: line.contentRange)
+                    storage.addAttribute(.font, value: NSFont.systemFont(ofSize: sizes[min(5, level - 1)] * textScale, weight: .semibold), range: line.contentRange)
                 }
                 if line.isCodeBlock {
-                    storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 14, weight: .regular), range: line.contentRange)
+                    storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 14 * textScale, weight: .regular), range: line.contentRange)
                 }
                 if line.quoteDepth > 0 {
                     storage.addAttribute(.foregroundColor, value: NSColor(white: 0.72, alpha: 1), range: line.contentRange)
@@ -214,8 +226,8 @@ public final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSLayoutMan
                     if !active {
                         let style = paragraph.mutableCopy() as! NSMutableParagraphStyle
                         let indent = indentation(for: line)
-                        style.firstLineHeadIndent = indent + 24
-                        style.headIndent = indent + 24
+                        style.firstLineHeadIndent = indent + max(22, 24 * textScale)
+                        style.headIndent = indent + max(22, 24 * textScale)
                         storage.addAttribute(.paragraphStyle, value: style, range: line.fullRange)
                         // An empty task keeps one invisible source glyph to give TextKit a row anchor.
                         let prefixLength = task.contentRange.location - line.contentRange.location
@@ -239,7 +251,7 @@ public final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSLayoutMan
                 case .strikethrough:
                     storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: span.contentRange)
                 case .code:
-                    storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 14, weight: .regular), range: span.contentRange)
+                    storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 14 * textScale, weight: .regular), range: span.contentRange)
                 case .link:
                     storage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: span.contentRange)
                 }
@@ -281,7 +293,7 @@ public final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSLayoutMan
             else if character == "\t" { indent += 16 }
             else { break }
         }
-        return indent
+        return indent * textScale
     }
 
     private func addFontTrait(_ trait: NSFontTraitMask, in range: NSRange, storage: NSTextStorage) {
@@ -350,8 +362,10 @@ public final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSLayoutMan
             let anchor = task.contentRange.length > 0 ? task.contentRange.location : task.contentRange.location - 1
             let glyph = layoutManager.glyphIndexForCharacter(at: anchor)
             let row = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let controlSize = max(20, 22 * textScale)
             button.frame = NSRect(x: textContainerOrigin.x + indentation(for: line),
-                                  y: textContainerOrigin.y + row.minY + max(0, (row.height - 22) / 2), width: 22, height: 22)
+                                  y: textContainerOrigin.y + row.minY + max(0, (row.height - controlSize) / 2),
+                                  width: controlSize, height: controlSize)
         }
         commandMenu.reposition()
     }
@@ -368,8 +382,9 @@ public final class MarkdownTextView: NSTextView, NSTextViewDelegate, NSLayoutMan
 /// A native checkbox retains its accessibility role and keyboard behavior with a monochrome face.
 private final class TaskCheckbox: NSButton {
     override func draw(_ dirtyRect: NSRect) {
-        let square = NSRect(x: 3.5, y: 3.5, width: 15, height: 15)
-        let path = NSBezierPath(roundedRect: square, xRadius: 3, yRadius: 3)
+        let scale = bounds.width / 22
+        let square = bounds.insetBy(dx: 3.5 * scale, dy: 3.5 * scale)
+        let path = NSBezierPath(roundedRect: square, xRadius: 3 * scale, yRadius: 3 * scale)
         let checked = state == .on
         (checked ? NSColor(white: isHighlighted ? 0.7 : 0.92, alpha: 1) : .black).setFill()
         path.fill()
@@ -379,12 +394,12 @@ private final class TaskCheckbox: NSButton {
         if checked {
             let tick = NSBezierPath()
             func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
-                NSPoint(x: x, y: isFlipped ? y : bounds.height - y)
+                NSPoint(x: x * scale, y: isFlipped ? y * scale : bounds.height - y * scale)
             }
             tick.move(to: point(7, 11))
             tick.line(to: point(10, 14))
             tick.line(to: point(15.5, 8))
-            tick.lineWidth = 1.8
+            tick.lineWidth = 1.8 * scale
             tick.lineCapStyle = .round
             tick.lineJoinStyle = .round
             NSColor.black.setStroke()

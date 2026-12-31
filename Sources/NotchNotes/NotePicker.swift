@@ -5,19 +5,26 @@ struct NotePicker: NSViewRepresentable {
     let title: String
     let isShowingNotes: Bool
     let action: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeNSView(context: Context) -> NotePickerControl {
         NotePickerControl(frame: .zero)
     }
 
     func updateNSView(_ button: NotePickerControl, context: Context) {
+        button.usesIncreasedContrast = contrast == .increased
+        button.isEnabled = isEnabled
         button.update(title: title, isShowingNotes: isShowingNotes, action: action)
     }
 }
 
-final class NotePickerControl: NSButton {
+final class NotePickerControl: PanelControlButton {
     private var onToggle: (() -> Void)?
     private(set) var isShowingNotes = false
+    var usesIncreasedContrast = false {
+        didSet { if usesIncreasedContrast != oldValue { needsDisplay = true } }
+    }
     var displayTitle = "" {
         didSet { titleLabel.stringValue = displayTitle }
     }
@@ -36,17 +43,15 @@ final class NotePickerControl: NSButton {
         toolTip = isShowingNotes ? "Вернуться к заметке" : "Выбрать заметку"
         setAccessibilityLabel(isShowingNotes ? "Вернуться к заметке: \(title)" : "Заметки. Выбрана: \(title)")
         setAccessibilityValue(isShowingNotes ? "Список открыт" : "Список закрыт")
+        setAccessibilityExpanded(isShowingNotes)
         needsDisplay = true
     }
 
     override init(frame buttonFrame: NSRect) {
         super.init(frame: buttonFrame)
-        cell = NotePickerCell(textCell: "")
-        isBordered = false
         setButtonType(.momentaryPushIn)
         target = self
         action = #selector(toggleNotes)
-        focusRingType = .none
         toolTip = "Выбрать заметку"
         setContentHuggingPriority(.defaultLow, for: .horizontal)
 
@@ -77,7 +82,7 @@ final class NotePickerControl: NSButton {
 
     required init?(coder: NSCoder) { nil }
 
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { isEnabled }
     override var canBecomeKeyView: Bool { isEnabled && !isHiddenOrHasHiddenAncestor }
 
     override var intrinsicContentSize: NSSize {
@@ -131,38 +136,31 @@ final class NotePickerControl: NSButton {
         return accepted
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        drawAppearance(in: bounds)
-    }
-
-    fileprivate func drawAppearance(in bounds: NSRect) {
+    override func drawAppearance(in bounds: NSRect) {
         let isPressed = cell?.isHighlighted == true
-        let ink = NSColor(white: isPressed || isHovered ? 1 : 0.65, alpha: 1)
+        let ink = NSColor(white: !isEnabled ? 0.40 : isPressed || isHovered || isShowingNotes ? 1 : 0.65, alpha: 1)
         titleLabel.textColor = ink
         chevron.contentTintColor = ink
-        NSColor(white: isPressed ? 0.18 : isHovered ? 0.10 : 0, alpha: 1).setFill()
+        NSColor(white: !isEnabled ? 0 : isPressed ? 0.18 : isHovered || isShowingNotes ? 0.10 : 0, alpha: 1).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
-        if window?.isKeyWindow == true, window?.firstResponder === self {
-            NSColor(white: 0.7, alpha: 1).setStroke()
-            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-            ring.lineWidth = 1
+        let focused = isEnabled && window?.isKeyWindow == true && window?.firstResponder === self
+        if focused || usesIncreasedContrast {
+            NSColor(white: focused ? 1 : 0.65, alpha: 1).setStroke()
+            let lineWidth: CGFloat = focused ? 2 : 1
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: lineWidth / 2, dy: lineWidth / 2), xRadius: 6, yRadius: 6)
+            ring.lineWidth = lineWidth
             ring.stroke()
         }
     }
 
-    @objc private func toggleNotes() { onToggle?() }
+    @objc private func toggleNotes() { if isEnabled { onToggle?() } }
 
     override func keyDown(with event: NSEvent) {
+        guard isEnabled else { return }
         if event.keyCode == 36 || event.keyCode == 76 {
             performClick(nil)
         } else {
             super.keyDown(with: event)
         }
-    }
-}
-
-private final class NotePickerCell: NSButtonCell {
-    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
-        (controlView as? NotePickerControl)?.drawAppearance(in: cellFrame)
     }
 }

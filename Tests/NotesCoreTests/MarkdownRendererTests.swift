@@ -4,6 +4,24 @@ import XCTest
 
 @MainActor
 final class MarkdownRendererTests: XCTestCase {
+    func testDocumentZoomScalesTypographyAndSpacingWithoutChangingTaskLocations() throws {
+        let source = "# Heading\n\nBody **bold** and `code`\n\n- [ ] Tea\n  - Child\n\n> Quote"
+        let regular = MarkdownRenderer.render(source)
+        let large = MarkdownRenderer.render(source, bodyFontSize: 32)
+        XCTAssertEqual(large.string, regular.string)
+        for text in ["Heading", "Body", "bold", "code", "Tea", "Child", "Quote"] {
+            XCTAssertEqual(try font(for: text, in: large).pointSize,
+                           try font(for: text, in: regular).pointSize * 2, accuracy: 0.01, text)
+            XCTAssertEqual(try paragraph(for: text, in: large).lineSpacing,
+                           try paragraph(for: text, in: regular).lineSpacing * 2, accuracy: 0.01, text)
+        }
+        XCTAssertEqual(try paragraph(for: "Tea", in: large).headIndent,
+                       try paragraph(for: "Tea", in: regular).headIndent * 2, accuracy: 0.01)
+        XCTAssertEqual(taskMarkers(in: large).map(\.sourceLocation), taskMarkers(in: regular).map(\.sourceLocation))
+        XCTAssertEqual(taskMarkers(in: large).map(\.label), ["Tea"])
+        XCTAssertEqual(try font(for: "Body", in: MarkdownRenderer.render(source, bodyFontSize: .nan)).pointSize, 16)
+    }
+
     func testHeadingsAndParagraphsHaveReadableBoundariesAndInlineStyles() throws {
         let result = MarkdownRenderer.render("# Heading **bold**\n\nA *word* and ~~gone~~.")
         XCTAssertEqual(result.string, "Heading bold\n\nA word and gone.")

@@ -8,13 +8,14 @@ public extension NSAttributedString.Key {
 }
 
 public enum MarkdownRenderer {
-    public static func render(_ source: String) -> NSAttributedString {
+    public static func render(_ source: String, bodyFontSize: CGFloat = 16) -> NSAttributedString {
+        let scale = (bodyFontSize.isFinite ? min(32, max(12, bodyFontSize)) : 16) / 16
         guard let parsed = try? AttributedString(
             markdown: source,
             options: .init(interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible,
                            appliesSourcePositionAttributes: true)
         ), !parsed.characters.isEmpty else {
-            return NSAttributedString(string: source, attributes: attributes(for: nil, inline: nil, link: nil))
+            return NSAttributedString(string: source, attributes: attributes(for: nil, inline: nil, link: nil, scale: scale))
         }
 
         let document = MarkdownDocument(source)
@@ -37,7 +38,7 @@ public enum MarkdownRenderer {
         let result = NSMutableAttributedString(string: "")
         var markedListItems: Set<Int> = []
         for (index, block) in blocks.enumerated() {
-            let baseAttributes = attributes(for: block.intent, inline: nil, link: nil)
+            let baseAttributes = attributes(for: block.intent, inline: nil, link: nil, scale: scale)
             let task = task(in: block, document: document)
             if index > 0 {
                 let separator = separator(between: blocks[index - 1].intent, and: block.intent)
@@ -69,7 +70,7 @@ public enum MarkdownRenderer {
                 let text = fragment.text as NSString
                 let skipped = min(prefixToSkip, text.length)
                 prefixToSkip -= skipped
-                var fragmentAttributes = attributes(for: block.intent, inline: fragment.inline, link: fragment.link)
+                var fragmentAttributes = attributes(for: block.intent, inline: fragment.inline, link: fragment.link, scale: scale)
                 if task?.isChecked == true {
                     fragmentAttributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                     fragmentAttributes[.foregroundColor] = NSColor(white: 0.58, alpha: 1)
@@ -149,7 +150,8 @@ public enum MarkdownRenderer {
     private static func attributes(
         for intent: PresentationIntent?,
         inline: InlinePresentationIntent?,
-        link: URL?
+        link: URL?,
+        scale: CGFloat
     ) -> [NSAttributedString.Key: Any] {
         let components = intent?.components ?? []
         var pointSize: CGFloat = 16
@@ -178,6 +180,7 @@ public enum MarkdownRenderer {
             }
         }
 
+        pointSize *= scale
         var font = isCode ? NSFont.monospacedSystemFont(ofSize: pointSize, weight: weight) : NSFont.systemFont(ofSize: pointSize, weight: weight)
         var traits: NSFontTraitMask = []
         if inline?.contains(.stronglyEmphasized) == true { traits.insert(.boldFontMask) }
@@ -185,13 +188,13 @@ public enum MarkdownRenderer {
         if !traits.isEmpty { font = NSFontManager.shared.convert(font, toHaveTrait: traits) }
 
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = isCode ? 3 : 5
+        paragraph.lineSpacing = (isCode ? 3 : 5) * scale
         paragraph.lineBreakMode = isCode ? .byCharWrapping : .byWordWrapping
-        let indentation = CGFloat(quoteDepth * 12 + max(0, listDepth - 1) * 18)
+        let indentation = CGFloat(quoteDepth * 12 + max(0, listDepth - 1) * 18) * scale
         paragraph.firstLineHeadIndent = indentation
-        paragraph.headIndent = indentation + (listDepth > 0 ? 22 : 0)
+        paragraph.headIndent = indentation + (listDepth > 0 ? max(20, 22 * scale) : 0)
         paragraph.tabStops = [NSTextTab(textAlignment: .left, location: paragraph.headIndent)]
-        paragraph.defaultTabInterval = 80
+        paragraph.defaultTabInterval = 80 * scale
 
         var result: [NSAttributedString.Key: Any] = [
             .font: font,

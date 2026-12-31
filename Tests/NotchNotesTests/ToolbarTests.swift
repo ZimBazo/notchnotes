@@ -41,6 +41,7 @@ final class ToolbarTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
         defer { window.close() }
         let content = try XCTUnwrap(window.contentView as? SettingsContentView)
+        XCTAssertNil(window.appearance)
         _ = try bitmap(content)
         XCTAssertEqual(content.previewToggle.state, .off)
         XCTAssertEqual(content.collapseToggle.state, .off)
@@ -90,16 +91,37 @@ final class ToolbarTests: XCTestCase {
         let action = { isShowingNotes.toggle() }
         picker.update(title: "Рабочая заметка", isShowingNotes: false, action: action)
         XCTAssertEqual(picker.displayTitle, "Рабочая заметка")
+        XCTAssertFalse(picker.isAccessibilityExpanded())
         XCTAssertNil(picker.menu)
         picker.performClick(nil)
         XCTAssertTrue(isShowingNotes)
 
         picker.update(title: "Рабочая заметка", isShowingNotes: true, action: action)
         XCTAssertTrue(picker.isShowingNotes)
+        XCTAssertTrue(picker.isAccessibilityExpanded())
         XCTAssertEqual(picker.displayTitle, "Заметки")
         XCTAssertNil(picker.menu)
         picker.performClick(nil)
         XCTAssertFalse(isShowingNotes)
+    }
+
+    func testCustomControlFocusAppearanceInvalidatesWithItsWindowOnly() throws {
+        prepareApp()
+        let picker = NotePickerControl(frame: NSRect(x: 0, y: 0, width: 220, height: 36))
+        let window = attach(picker, size: picker.frame.size)
+        defer { window.close() }
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            picker.needsDisplay = false
+            NotificationCenter.default.post(name: name, object: window)
+            XCTAssertTrue(picker.needsDisplay)
+        }
+
+        window.contentView = NSView(frame: picker.frame)
+        XCTAssertNil(picker.window)
+        picker.needsDisplay = false
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        XCTAssertFalse(picker.needsDisplay, "A detached control must stop observing its previous window")
+        XCTAssertFalse(window.isVisible)
     }
 
     func testChevronHasStableTrailingSlotAndPressedBackgroundCoversRectangle() throws {
@@ -124,9 +146,18 @@ final class ToolbarTests: XCTestCase {
         XCTAssertGreaterThan(pressedLeft, normalLeft + 0.10)
         XCTAssertEqual(pressedLeft, pressedRight, accuracy: 0.02)
         picker.highlight(false)
+        picker.update(title: picker.displayTitle, isShowingNotes: true, action: {})
+        let selected = try bitmap(picker)
+        XCTAssertGreaterThan(try gray(selected, at: NSPoint(x: 4, y: 18), in: picker), normalLeft + 0.05)
+        let selectedBorder = try gray(selected, at: NSPoint(x: 1, y: 18), in: picker)
+        picker.usesIncreasedContrast = true
+        let contrast = try bitmap(picker)
+        XCTAssertGreaterThan(try gray(contrast, at: NSPoint(x: 0.5, y: 18), in: picker), selectedBorder + 0.25)
         XCTAssertFalse(window.isVisible)
         try writeIfRequested(normal, name: "note-picker-normal.png")
         try writeIfRequested(pressed, name: "note-picker-pressed.png")
+        try writeIfRequested(selected, name: "note-picker-selected.png")
+        try writeIfRequested(contrast, name: "note-picker-increased-contrast.png")
     }
 
     func testToolbarReservesSpaceOnlyForEnabledOptionalButtons() throws {
@@ -166,6 +197,9 @@ final class ToolbarTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
         defer { window.close() }
         let content = try XCTUnwrap(window.contentView)
+        window.appearance = NSAppearance(named: .aqua)
+        try writeIfRequested(bitmap(content), name: "settings-light.png")
+        window.appearance = NSAppearance(named: .darkAqua)
         try writeIfRequested(bitmap(content), name: "settings.png")
         XCTAssertFalse(window.isVisible)
     }

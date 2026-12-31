@@ -10,10 +10,14 @@ struct NotesCollection: NSViewRepresentable {
     let onDelete: (UUID) -> Void
     let onTogglePin: (UUID) -> Void
     let onCancel: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeNSView(context: Context) -> NotesCollectionView { NotesCollectionView() }
 
     func updateNSView(_ view: NotesCollectionView, context: Context) {
+        view.usesIncreasedContrast = contrast == .increased
+        view.isInteractionEnabled = isEnabled
         view.update(notes: notes, selectedNoteID: selectedNoteID, focusRequest: focusRequest,
                     onSelect: onSelect, onDelete: onDelete, onTogglePin: onTogglePin, onCancel: onCancel)
     }
@@ -26,6 +30,22 @@ final class NotesCollectionView: NSScrollView, NSMenuDelegate {
     private(set) var orderedIDs: [UUID] = []
     private(set) var columnCount = 2
     private(set) var isContextMenuOpen = false
+    var isInteractionEnabled = true {
+        didSet {
+            guard isInteractionEnabled != oldValue else { return }
+            for tile in tiles.values { tile.isInteractionEnabled = isInteractionEnabled }
+            if isInteractionEnabled { focusCollectionIfNeeded() }
+        }
+    }
+    var usesIncreasedContrast = false {
+        didSet {
+            guard usesIncreasedContrast != oldValue else { return }
+            for tile in tiles.values {
+                tile.button.usesIncreasedContrast = usesIncreasedContrast
+                tile.pinButton.usesIncreasedContrast = usesIncreasedContrast
+            }
+        }
+    }
     private var selectedNoteID: UUID?
     private var lastFocusRequest: UUID?
     private var needsCollectionFocus = false
@@ -80,6 +100,9 @@ final class NotesCollectionView: NSScrollView, NSMenuDelegate {
                 grid.addSubview(tile)
             }
             tile.update(note: note, isCurrent: note.id == selectedNoteID)
+            tile.isInteractionEnabled = isInteractionEnabled
+            tile.button.usesIncreasedContrast = usesIncreasedContrast
+            tile.pinButton.usesIncreasedContrast = usesIncreasedContrast
             tile.contextMenu.delegate = self
             tile.button.onActivate = { [weak self] in self?.onSelect?(note.id) }
             tile.pinButton.onActivate = { [weak self] in
@@ -147,7 +170,7 @@ final class NotesCollectionView: NSScrollView, NSMenuDelegate {
     }
 
     private func focusCollectionIfNeeded() {
-        guard needsCollectionFocus, let window,
+        guard isInteractionEnabled, needsCollectionFocus, let window,
               let id = selectedNoteID.flatMap({ tiles[$0] == nil ? nil : $0 }) ?? orderedIDs.first,
               let tile = tiles[id] else { return }
         needsCollectionFocus = false
@@ -187,6 +210,9 @@ final class NoteTileView: NSView {
     let contextMenu = NSMenu(title: "Заметка")
     var onDelete: (() -> Void)?
     let noteID: UUID
+    var isInteractionEnabled = true {
+        didSet { updateEnabledState() }
+    }
     private let pinMenuItem = NSMenuItem(title: "Закрепить", action: #selector(togglePin), keyEquivalent: "")
     private let deleteMenuItem = NSMenuItem(title: "Удалить…", action: #selector(deleteNote), keyEquivalent: "")
     override var isFlipped: Bool { true }
@@ -213,25 +239,31 @@ final class NoteTileView: NSView {
         button.isCurrent = isCurrent
         button.hasPinButton = !note.isScratchpad
         button.setAccessibilityLabel(note.title)
+        button.setAccessibilitySelected(isCurrent)
         button.setAccessibilityValue([isCurrent ? "Текущая заметка" : nil,
                                       note.isPinned ? "Закреплена" : nil].compactMap { $0 }.joined(separator: ". "))
         button.setAccessibilityHelp(note.isScratchpad ? button.excerpt : button.excerpt + ". Действия с заметкой: Shift+F10.")
         button.toolTip = "Открыть: \(note.title)"
         pinButton.isPinned = note.isPinned
         pinButton.isHidden = note.isScratchpad
-        pinButton.isEnabled = !note.isScratchpad
         let pinAction = note.isPinned ? "Открепить" : "Закрепить"
         pinButton.setAccessibilityLabel("\(pinAction) заметку «\(note.title)»")
         pinButton.setAccessibilityValue(note.isPinned ? "Закреплена" : "Не закреплена")
         pinButton.toolTip = "\(pinAction) заметку"
         pinMenuItem.title = pinAction
         pinMenuItem.state = note.isPinned ? .on : .off
-        pinMenuItem.isEnabled = !note.isScratchpad
-        deleteMenuItem.isEnabled = !note.isScratchpad
-        button.menu = note.isScratchpad ? nil : contextMenu
-        pinButton.menu = button.menu
+        updateEnabledState()
         button.needsDisplay = true
         pinButton.needsDisplay = true
+    }
+
+    private func updateEnabledState() {
+        button.isEnabled = isInteractionEnabled
+        pinButton.isEnabled = isInteractionEnabled && !pinButton.isHidden
+        pinMenuItem.isEnabled = pinButton.isEnabled
+        deleteMenuItem.isEnabled = pinButton.isEnabled
+        button.menu = pinButton.isEnabled ? contextMenu : nil
+        pinButton.menu = button.menu
     }
 
     @objc private func togglePin() { if pinButton.isEnabled { pinButton.performClick(nil) } }
@@ -265,18 +297,19 @@ final class NoteTileView: NSView {
     }
 }
 
-class CollectionActionButton: NSButton {
+class CollectionActionButton: PanelControlButton {
     var onActivate: (() -> Void)?
     var onCancel: (() -> Void)?
     var onMove: ((UInt16) -> Void)?
     private var hoverTrackingArea: NSTrackingArea?
     private(set) var isHovered = false
+    var usesIncreasedContrast = false {
+        didSet { if usesIncreasedContrast != oldValue { needsDisplay = true } }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setButtonType(.momentaryChange)
-        isBordered = false
-        focusRingType = .none
         title = ""
         target = self
         action = #selector(activate)
@@ -284,13 +317,14 @@ class CollectionActionButton: NSButton {
 
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { nil }
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { isEnabled }
     override var canBecomeKeyView: Bool { isEnabled && !isHiddenOrHasHiddenAncestor }
     override var isFlipped: Bool { true }
 
-    @objc private func activate() { onActivate?() }
+    @objc private func activate() { if isEnabled { onActivate?() } }
 
     override func keyDown(with event: NSEvent) {
+        guard isEnabled else { return }
         if event.keyCode == 109, event.modifierFlags.contains(.shift), let menu {
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY), in: self)
             return
@@ -334,13 +368,14 @@ final class NoteTileButton: CollectionActionButton {
     var isCurrent = false
     var hasPinButton = true
 
-    override func draw(_ dirtyRect: NSRect) {
-        let pressed = cell?.isHighlighted == true
-        let focused = window?.firstResponder === self
+    override func drawAppearance(in bounds: NSRect) {
+        let pressed = isEnabled && cell?.isHighlighted == true
+        let hovered = isEnabled && isHovered
+        let focused = isEnabled && window?.isKeyWindow == true && window?.firstResponder === self
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
-        NSColor(white: pressed ? 0.16 : isHovered ? 0.10 : 0.055, alpha: 1).setFill()
+        NSColor(white: pressed ? 0.16 : hovered ? 0.10 : 0.055, alpha: 1).setFill()
         path.fill()
-        NSColor(white: focused ? 0.92 : isCurrent ? 0.65 : isHovered ? 0.38 : 0.22, alpha: 1).setStroke()
+        NSColor(white: focused ? 1 : isCurrent ? (usesIncreasedContrast ? 0.92 : 0.65) : usesIncreasedContrast ? 0.65 : hovered ? 0.38 : 0.22, alpha: 1).setStroke()
         path.lineWidth = focused ? 2 : 1
         path.stroke()
         let paragraph = NSMutableParagraphStyle()
@@ -348,11 +383,11 @@ final class NoteTileButton: CollectionActionButton {
         let titleRect = NSRect(x: 12, y: 13, width: max(0, bounds.width - (hasPinButton ? 44 : 24)), height: 34)
         (noteTitle as NSString).draw(with: titleRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: [
             .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: NSColor(white: 0.92, alpha: 1), .paragraphStyle: paragraph
+            .foregroundColor: NSColor(white: isEnabled ? 0.92 : 0.40, alpha: 1), .paragraphStyle: paragraph
         ])
         (excerpt as NSString).draw(with: NSRect(x: 12, y: 57, width: max(0, bounds.width - 24), height: 71),
                                   options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: [
-            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor(white: 0.65, alpha: 1),
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor(white: isEnabled ? 0.65 : 0.40, alpha: 1),
             .paragraphStyle: paragraph
         ])
     }
@@ -361,15 +396,16 @@ final class NoteTileButton: CollectionActionButton {
 final class NoteTilePinButton: CollectionActionButton {
     var isPinned = false
 
-    override func draw(_ dirtyRect: NSRect) {
-        let pressed = cell?.isHighlighted == true
-        let focused = window?.firstResponder === self
-        if isHovered || pressed || focused {
+    override func drawAppearance(in bounds: NSRect) {
+        let pressed = isEnabled && cell?.isHighlighted == true
+        let hovered = isEnabled && isHovered
+        let focused = isEnabled && window?.isKeyWindow == true && window?.firstResponder === self
+        if hovered || pressed || focused {
             NSColor(white: pressed ? 0.22 : 0.14, alpha: 1).setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6).fill()
         }
-        if focused {
-            NSColor(white: 0.92, alpha: 1).setStroke()
+        if focused || usesIncreasedContrast {
+            NSColor(white: focused ? 1 : 0.65, alpha: 1).setStroke()
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
             path.lineWidth = 1
             path.stroke()
@@ -378,7 +414,7 @@ final class NoteTilePinButton: CollectionActionButton {
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
                 .applying(.init(paletteColors: [NSColor(white: 0.92, alpha: 1)])))
         image?.draw(in: NSRect(x: 8, y: 7, width: 12, height: 14), from: .zero,
-                    operation: .sourceOver, fraction: isPinned || isHovered || focused || pressed ? 1 : 0.65,
+                    operation: .sourceOver, fraction: !isEnabled ? 0.40 : isPinned || hovered || focused || pressed ? 1 : 0.65,
                     respectFlipped: true, hints: nil)
     }
 }

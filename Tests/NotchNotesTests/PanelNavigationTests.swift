@@ -253,7 +253,7 @@ final class PanelNavigationTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let store = NotesStore(fileURL: directory.appendingPathComponent("notes.json"))
         let preferences = ToolbarPreferences(defaults: defaults)
-        let controller = PanelController(store: store, toolbarPreferences: preferences)
+        let controller = PanelController(store: store, toolbarPreferences: preferences, defaults: defaults)
         return Fixture(directory: directory, suite: suite, defaults: defaults, store: store,
                        preferences: preferences, controller: controller)
     }

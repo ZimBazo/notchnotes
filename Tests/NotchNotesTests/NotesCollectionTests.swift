@@ -1,10 +1,55 @@
 import AppKit
 import NotesCore
+import SwiftUI
 import XCTest
 @testable import NotchNotes
 
 @MainActor
 final class NotesCollectionTests: XCTestCase {
+    func testDisabledHostedCollectionCannotActivateMenusKeysOrStealFocus() throws {
+        prepareApp()
+        let notes = fixtures()
+        var actions = 0
+        let collection = NotesCollection(notes: notes, selectedNoteID: notes[1].id, focusRequest: UUID(),
+                                         onSelect: { _ in actions += 1 }, onDelete: { _ in actions += 1 },
+                                         onTogglePin: { _ in actions += 1 }, onCancel: { actions += 1 })
+        let host = NSHostingView(rootView: collection.disabled(true))
+        host.sizingOptions = []
+        let window = attach(host)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+        func descendants(_ view: NSView) -> [NSView] {
+            view.subviews.flatMap { [$0] + descendants($0) }
+        }
+        let view = try XCTUnwrap(descendants(host).compactMap { $0 as? NotesCollectionView }.first)
+        let tile = try XCTUnwrap(view.tiles[notes[1].id])
+        XCTAssertFalse(view.isInteractionEnabled)
+        XCTAssertFalse(tile.button.isEnabled)
+        XCTAssertFalse(tile.pinButton.isEnabled)
+        XCTAssertNil(tile.button.menu)
+        XCTAssertFalse(tile.button.canBecomeKeyView)
+        XCTAssertFalse(window.firstResponder === tile.button)
+        tile.button.performClick(nil)
+        tile.pinButton.performClick(nil)
+        tile.button.keyDown(with: key(36))
+        tile.button.keyDown(with: key(53))
+        tile.contextMenu.performActionForItem(at: 0)
+        tile.contextMenu.performActionForItem(at: 2)
+        XCTAssertEqual(actions, 0)
+
+        host.rootView = collection.disabled(false)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+        XCTAssertTrue(view.isInteractionEnabled)
+        XCTAssertTrue(tile.button.isEnabled)
+        XCTAssertTrue(tile.pinButton.isEnabled)
+        XCTAssertNotNil(tile.button.menu)
+        tile.button.performClick(nil)
+        XCTAssertEqual(actions, 1)
+        XCTAssertFalse(window.isVisible)
+    }
+
     func testTilePinAndContextDeletionAreSeparateProtectedActions() throws {
         prepareApp()
         var notes = fixtures()
@@ -64,6 +109,36 @@ final class NotesCollectionTests: XCTestCase {
         XCTAssertTrue(cancelled)
         XCTAssertTrue(scratchpad.button.isCurrent)
         XCTAssertFalse(note.button.isCurrent)
+        XCTAssertTrue(scratchpad.button.isAccessibilitySelected())
+        XCTAssertFalse(note.button.isAccessibilitySelected())
+        XCTAssertFalse(window.isVisible)
+    }
+
+    func testTileCellTracksPressAndDisabledAppearanceAndWindowFocusChanges() throws {
+        prepareApp()
+        let tile = NoteTileView(noteID: UUID())
+        tile.update(note: Note(body: "# Запись\nТекст"), isCurrent: false)
+        let window = attach(tile, size: NSSize(width: 156, height: 144))
+        defer { window.close() }
+        tile.layoutSubtreeIfNeeded()
+        let button = tile.button
+        let point = NSPoint(x: 8, y: 80)
+        let normal = try cellGray(button, at: point)
+        button.highlight(true)
+        let pressed = try cellGray(button, at: point)
+        XCTAssertGreaterThan(pressed, normal + 0.07)
+        button.isEnabled = false
+        XCTAssertEqual(try cellGray(button, at: point), normal, accuracy: 0.02)
+        button.highlight(false)
+        button.isEnabled = true
+
+        for control in [tile.button, tile.pinButton] {
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                control.needsDisplay = false
+                NotificationCenter.default.post(name: name, object: window)
+                XCTAssertTrue(control.needsDisplay)
+            }
+        }
         XCTAssertFalse(window.isVisible)
     }
 
@@ -181,6 +256,7 @@ final class NotesCollectionTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let scenarios: [(String, [Note], CGFloat)] = [
             ("notes-grid.png", fixtures(), 324),
+            ("notes-grid-increased-contrast.png", fixtures(), 324),
             ("notes-grid-pinned.png", pinnedFixtures(), 324),
             ("notes-grid-many.png", fixtures() + (1...12).map { Note(body: "# Заметка \($0)\nФрагмент текста") }, 324),
             ("notes-grid-narrow.png", fixtures(), 240),
@@ -188,6 +264,7 @@ final class NotesCollectionTests: XCTestCase {
         ]
         for (name, notes, width) in scenarios {
             let view = NotesCollectionView()
+            view.usesIncreasedContrast = name == "notes-grid-increased-contrast.png"
             view.update(notes: notes, selectedNoteID: notes.first?.id ?? UUID(), focusRequest: UUID(),
                         onSelect: { _ in }, onDelete: { _ in }, onTogglePin: { _ in }, onCancel: {})
             let window = attach(view, size: NSSize(width: width, height: 392))
@@ -217,6 +294,19 @@ final class NotesCollectionTests: XCTestCase {
     private func prepareApp() {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
+    }
+
+    private func cellGray(_ button: NSButton, at point: NSPoint) throws -> CGFloat {
+        let image = NSImage(size: button.bounds.size, flipped: button.isFlipped) { bounds in
+            NSColor.black.setFill()
+            bounds.fill()
+            button.cell?.draw(withFrame: bounds, in: button)
+            return true
+        }
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
+        let x = Int(point.x * CGFloat(bitmap.pixelsWide) / button.bounds.width)
+        let y = Int(point.y * CGFloat(bitmap.pixelsHigh) / button.bounds.height)
+        return try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.genericRGB)).redComponent
     }
 
     private func key(_ code: UInt16) -> NSEvent {
