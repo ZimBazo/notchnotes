@@ -26,7 +26,7 @@ public final class NotesStore: ObservableObject {
             let data = try Data(contentsOf: self.fileURL)
             let state = try JSONDecoder().decode(DiskState.self, from: data)
             try state.validate()
-            notes = state.notes.sorted { $0.isScratchpad && !$1.isScratchpad }
+            notes = Self.ordered(state.notes)
             selectedNoteID = state.selectedNoteID
         } catch {
             failedToLoad = true
@@ -52,7 +52,8 @@ public final class NotesStore: ObservableObject {
     @discardableResult
     public func createNote() -> UUID {
         let note = Note()
-        notes.insert(note, at: 1)
+        let insertionIndex = notes.firstIndex { !$0.isScratchpad && !$0.isPinned } ?? notes.endIndex
+        notes.insert(note, at: insertionIndex)
         selectedNoteID = note.id
         persistChanges()
         return note.id
@@ -83,6 +84,15 @@ public final class NotesStore: ObservableObject {
         persistChanges()
     }
 
+    public func togglePin(_ id: UUID) {
+        guard id != Note.scratchpadID, let index = notes.firstIndex(where: { $0.id == id }),
+              !notes[index].isScratchpad else { return }
+        var updatedNotes = notes
+        updatedNotes[index].isPinned.toggle()
+        notes = Self.ordered(updatedNotes)
+        persistChanges()
+    }
+
     public func save() throws {
         guard !failedToLoad else { throw StoreError.originalFileUnreadable }
         do {
@@ -99,6 +109,12 @@ public final class NotesStore: ObservableObject {
             errorMessage = "Не удалось сохранить заметки: \(error.localizedDescription)"
             throw error
         }
+    }
+
+    private static func ordered(_ notes: [Note]) -> [Note] {
+        notes.filter(\.isScratchpad)
+            + notes.filter { !$0.isScratchpad && $0.isPinned }
+            + notes.filter { !$0.isScratchpad && !$0.isPinned }
     }
 
     private func persistChanges() {

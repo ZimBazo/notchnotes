@@ -8,19 +8,36 @@ public struct Note: Codable, Identifiable, Equatable {
     public let createdAt: Date
     public var updatedAt: Date
     public let isScratchpad: Bool
+    public var isPinned: Bool
 
     public init(
         id: UUID = UUID(),
         body: String = "",
         createdAt: Date = Date(),
         updatedAt: Date? = nil,
-        isScratchpad: Bool = false
+        isScratchpad: Bool = false,
+        isPinned: Bool = false
     ) {
         self.id = id
         self.body = body
         self.createdAt = createdAt
         self.updatedAt = updatedAt ?? createdAt
         self.isScratchpad = isScratchpad
+        self.isPinned = isPinned
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, body, createdAt, updatedAt, isScratchpad, isPinned
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        body = try values.decode(String.self, forKey: .body)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        updatedAt = try values.decode(Date.self, forKey: .updatedAt)
+        isScratchpad = try values.decode(Bool.self, forKey: .isScratchpad)
+        isPinned = try values.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
     }
 
     public var title: String {
