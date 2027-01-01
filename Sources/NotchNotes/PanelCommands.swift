@@ -65,6 +65,7 @@ final class PanelCommands: NSObject, NSMenuItemValidation {
         switch command {
         case .togglePanel:
             item.title = controller.isExpanded ? "Скрыть заметки" : "Открыть заметки"
+            return controller.window?.attachedSheet == nil
         case .toggleNotes:
             item.title = controller.isShowingNotes ? "Вернуться к заметке" : "Показать список заметок"
         case .togglePin:

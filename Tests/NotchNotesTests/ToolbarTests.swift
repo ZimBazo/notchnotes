@@ -242,6 +242,70 @@ final class ToolbarTests: XCTestCase {
         XCTAssertFalse(window.isVisible)
     }
 
+    func testNativeHoverReversalPressDisableAndDetachmentCancelOldAnimation() throws {
+        prepareApp()
+        let controls: [PanelControlButton] = [
+            NotePickerControl(frame: .zero), NoteTileButton(), NoteTilePinButton(),
+            CollapsedTabControl(frame: .zero)
+        ]
+        for control in controls {
+            let window = attach(control, size: NSSize(width: 220, height: 76))
+            defer { window.close() }
+            let originalFrame = control.frame
+            control.setHovered(true)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.025))
+            XCTAssertGreaterThan(control.hoverAmount, 0)
+            let entered = control.hoverAmount
+            control.setHovered(false)
+            XCTAssertEqual(control.hoverAmount, NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : entered,
+                           "Reversing a hover starts from its visible brightness")
+            control.setHovered(true)
+            control.highlight(true)
+            XCTAssertEqual(control.hoverAmount, 1)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.13))
+            XCTAssertTrue(control.cell?.isHighlighted == true)
+            XCTAssertEqual(control.hoverAmount, 1, "An old hover must not alter a pressed control")
+            control.highlight(false)
+            control.setHovered(false)
+            control.isEnabled = false
+            XCTAssertEqual(control.hoverAmount, 0)
+            XCTAssertFalse(control.isHovered)
+            control.isEnabled = true
+            control.setHovered(true)
+            window.contentView = NSView(frame: originalFrame)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.13))
+            XCTAssertEqual(control.hoverAmount, 0)
+            XCTAssertFalse(control.isHovered)
+            XCTAssertNil(control.window)
+            XCTAssertEqual(control.frame, originalFrame)
+            XCTAssertFalse(window.isVisible)
+        }
+    }
+
+    func testNativeHoverHonorsReducedMotionAndHidingDuringAnAnimation() throws {
+        prepareApp()
+        let control = NotePickerControl(frame: .zero)
+        let window = attach(control, size: NSSize(width: 220, height: 36))
+        defer { window.close() }
+        control.setHovered(true)
+        control.usesReducedMotion = true
+        XCTAssertEqual(control.hoverAmount, 1, "Changing the preference must immediately finish an active hover")
+        control.setHovered(false)
+        XCTAssertEqual(control.hoverAmount, 0)
+        control.setHovered(true)
+        XCTAssertEqual(control.hoverAmount, 1)
+        control.usesReducedMotion = false
+        control.setHovered(false)
+        control.isHidden = true
+        XCTAssertEqual(control.hoverAmount, 0)
+        XCTAssertFalse(control.isHovered)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.13))
+        XCTAssertEqual(control.hoverAmount, 0)
+        control.isHidden = false
+        XCTAssertEqual(control.hoverAmount, 0, "Unhiding must not restore stale pointer feedback")
+        XCTAssertFalse(window.isVisible)
+    }
+
     func testChevronHasStableTrailingSlotAndPressedBackgroundCoversRectangle() throws {
         prepareApp()
         let picker = NotePickerControl(frame: NSRect(x: 0, y: 0, width: 220, height: 36))

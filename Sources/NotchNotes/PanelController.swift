@@ -39,6 +39,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
     private let gestureHandler: PanelGestureHandler
     private var panelSizeAnimation: PanelMotion?
     private var finishPanelSizeTransition: (() -> Void)?
+    private weak var panelSizeFirstResponder: NSResponder?
     private var enlargedSize: NSSize?
     private var enlargedCenterY: CGFloat?
     private var magnificationAmount: CGFloat?
@@ -100,7 +101,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
     var isSwipingNotes: Bool { isSwipingToNotes || isSwipingFromNotes }
     var reducesMotion: Bool { shouldReduceMotion() }
     var canToggleEnlargedPanel: Bool {
-        panel != nil && isExpanded && !isChangingPanelSize && !isTransitioning && !isPullingPanel && !isSwipingNotes
+        panel != nil && isExpanded && !isTransitioning && !isPullingPanel && !isSwipingNotes
             && panel?.attachedSheet == nil && !isTrackingNoteContextMenu(in: panel?.contentView)
     }
 
@@ -143,7 +144,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
         panel.onEscape = { [weak self] in self?.handleEscape() }
         panel.onFrameChange = { [weak self, weak panel] frame in
             guard let self else { return }
-            if self.isEnlarged && (self.isChangingPanelSize || (!self.isPullingPanel && !self.isTransitioning)) {
+            if self.isChangingPanelSize || (self.isEnlarged && !self.isPullingPanel && !self.isTransitioning) {
                 if let panel { self.contentSize = panel.contentView?.bounds.size ?? panel.contentLayoutRect.size }
             } else {
                 self.updateContentOpacity(for: frame)
@@ -178,12 +179,11 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
         gestureHandler.isEnabled = { [weak self, weak panel] in
             guard let self, let panel else { return false }
             return (self.swipeNavigation != nil || !self.isPullingPanel)
-                && !self.isChangingPanelSize
                 && panel.attachedSheet == nil && !self.isTrackingNoteContextMenu(in: panel.contentView)
         }
         gestureHandler.swipeDirection = { [weak self] in self?.isExpanded == true ? .right : .left }
         gestureHandler.canSwipe = { [weak self, weak panel] direction in
-            guard let self else { return false }
+            guard let self, !self.isChangingPanelSize else { return false }
             if !self.isExpanded { return direction == .left }
             if self.noteCollection(in: panel?.contentView)?.isQuickPreviewOpen == true {
                 return direction == .right
@@ -207,7 +207,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
             return false
         }
         gestureHandler.canMagnify = { [weak self, weak panel] event in
-            guard let self, let panel, self.isExpanded, !self.isChangingPanelSize,
+            guard let self, let panel, self.isExpanded,
                   !self.isPullingPanel, !self.isSwipingNotes, !self.isTransitioning,
                   let content = panel.contentView else { return false }
             let point = content.convert(event.locationInWindow, from: nil)
@@ -319,8 +319,11 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func beginPanelPull() -> Bool {
-        guard !isChangingPanelSize, panelPull == nil, let panel, let screen = attachedScreen,
+        guard panelPull == nil, let panel, let screen = attachedScreen,
               panel.attachedSheet == nil, !isTrackingNoteContextMenu(in: panel.contentView) else { return false }
+        let responder = panelSizeFirstResponder ?? panel.firstResponder
+        cancelPanelSizeAnimation()
+        panelSizeFirstResponder = nil
         noteCollection(in: panel.contentView)?.closeQuickPreview()
         commitEditorInput()
         endResize()
@@ -332,7 +335,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
                                          / max(1, expanded.width - collapsed.width)))
         panelPull = PanelPull(startedExpanded: isExpanded, initialProgress: initialProgress,
                               initialFrame: panel.frame, collapsed: collapsed,
-                              expanded: expanded, firstResponder: panel.firstResponder,
+                              expanded: expanded, firstResponder: responder,
                               progress: initialProgress)
         panel.makeFirstResponder(nil)
         expansionFrames = (collapsed, expanded)
@@ -462,10 +465,14 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard self?.shouldReduceMotion() == true else { return }
-                self?.reposition(animated: false)
+                self?.accessibilityMotionDidChange()
             }
         }
+    }
+
+    func accessibilityMotionDidChange() {
+        guard shouldReduceMotion() else { return }
+        reposition(animated: false)
     }
 
     func toggle() {
@@ -528,7 +535,9 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func collapse() {
-        guard !isChangingPanelSize, !isTrackingNoteContextMenu(in: panel?.contentView) else { return }
+        guard !isTrackingNoteContextMenu(in: panel?.contentView), panel?.attachedSheet == nil else { return }
+        cancelPanelSizeAnimation()
+        panelSizeFirstResponder = nil
         cancelPanelPull()
         guard isExpanded, panel?.attachedSheet == nil else { return }
         gestureHandler.cancel()
@@ -719,6 +728,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
         panelSizeAnimation?.cancel()
         panelSizeAnimation = nil
         finishPanelSizeTransition = nil
+        panelSizeFirstResponder = nil
         isEnlarged = false
         isChangingPanelSize = false
         enlargedSize = nil
@@ -855,8 +865,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
         }
 
         let start = panel.frame
-        let duration: TimeInterval
-        let baseDuration = isExpanded ? 0.12 : 0.10
+        let profile: MotionProfile
         if changesExpansion {
             let collapsed = frame(on: screen, expanded: false)
             let expanded = frame(on: screen, expanded: true)
@@ -864,13 +873,14 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
             updateContentOpacity(for: panel.frame)
             let fullDistance = frameDistance(from: collapsed, to: expanded)
             let remainingDistance = frameDistance(from: panel.frame, to: target)
-            duration = max(0.025, baseDuration * min(1, remainingDistance / max(1, fullDistance)))
+            profile = (isExpanded ? MotionProfile.opening : .closing)
+                .remaining(remainingDistance / max(1, fullDistance))
         } else {
             contentOpacity = isExpanded ? 1 : 0
-            duration = 0.10
+            profile = .resizing
         }
         isTransitioning = true
-        frameAnimation = PanelMotion.animate(duration: duration, update: { [weak self, weak panel] progress in
+        frameAnimation = PanelMotion.animate(profile: profile, update: { [weak self, weak panel] progress in
             guard let self, let panel else { return }
             panel.setFrame(self.interpolatedFrame(from: start, to: target, progress: progress,
                                                   attachedX: changesExpansion
@@ -922,19 +932,20 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
         gestureHandler.cancel()
         commitEditorInput()
         noteCollection(in: panel.contentView)?.closeQuickPreview()
-        let responder = panel.firstResponder
+        if !isChangingPanelSize { panelSizeFirstResponder = panel.firstResponder }
+        let responder = panelSizeFirstResponder
+        cancelPanelSizeAnimation(preservingEnlargedSize: true)
         endResize()
         cancelFrameAnimation()
         isChangingPanelSize = true
         contentOpacity = 1
         resizeView?.isEnabled = false
-        if enabled {
-            enlargedSize = nil
+        if enabled, enlargedSize == nil {
             enlargedCenterY = panel.frame.midY
             let target = frame(on: screen, expanded: true, enlarged: true)
             enlargedSize = target.size
-            isEnlarged = true
         }
+        isEnlarged = enabled
         let target = frame(on: screen, expanded: true, enlarged: enabled)
         let finish = { [weak self, weak panel, weak responder] in
             guard let self, let panel else { return }
@@ -948,6 +959,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
             self.contentSize = panel.contentView?.bounds.size ?? panel.contentLayoutRect.size
             self.contentOpacity = 1
             self.isChangingPanelSize = false
+            self.panelSizeFirstResponder = nil
             self.resizeView?.isEnabled = self.isExpanded
             self.haptics.transition()
             self.restoreFocusAfterGesture(responder)
@@ -959,12 +971,25 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
             finish()
             return
         }
-        panelSizeAnimation = PanelMotion.animate(duration: 0.18, update: { [weak self, weak panel] progress in
+        panelSizeAnimation = PanelMotion.animate(profile: enabled ? .enlargement : .restoration,
+                                                 update: { [weak self, weak panel] progress in
             guard let self, let panel else { return }
             panel.setFrame(self.interpolatedFrame(from: start, to: target, progress: progress,
                                                   attachedX: self.edge == .right ? target.maxX : target.minX),
                            display: true)
         }, completion: finish)
+    }
+
+    private func cancelPanelSizeAnimation(preservingEnlargedSize: Bool = false) {
+        guard isChangingPanelSize else { return }
+        panelSizeAnimation?.cancel()
+        panelSizeAnimation = nil
+        finishPanelSizeTransition = nil
+        isChangingPanelSize = false
+        if !isEnlarged && !preservingEnlargedSize {
+            enlargedSize = nil
+            enlargedCenterY = nil
+        }
     }
 }
 

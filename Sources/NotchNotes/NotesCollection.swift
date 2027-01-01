@@ -13,11 +13,13 @@ struct NotesCollection: NSViewRepresentable {
     var bodyFontSize: CGFloat = 16
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeNSView(context: Context) -> NotesCollectionView { NotesCollectionView() }
 
     func updateNSView(_ view: NotesCollectionView, context: Context) {
         view.usesIncreasedContrast = contrast == .increased
+        view.usesReducedMotion = reduceMotion
         view.isInteractionEnabled = isEnabled
         view.bodyFontSize = bodyFontSize
         view.update(notes: notes, selectedNoteID: selectedNoteID, focusRequest: focusRequest,
@@ -34,6 +36,15 @@ final class NotesCollectionView: NSScrollView, NSMenuDelegate {
     private(set) var isContextMenuOpen = false
     let quickPreview = NoteQuickPreview()
     var bodyFontSize: CGFloat = 16
+    var usesReducedMotion = false {
+        didSet {
+            guard usesReducedMotion != oldValue else { return }
+            for tile in tiles.values {
+                tile.button.usesReducedMotion = usesReducedMotion
+                tile.pinButton.usesReducedMotion = usesReducedMotion
+            }
+        }
+    }
     var isQuickPreviewOpen: Bool { quickPreview.isShown }
     var isInteractionEnabled = true {
         didSet {
@@ -110,6 +121,8 @@ final class NotesCollectionView: NSScrollView, NSMenuDelegate {
             tile.isInteractionEnabled = isInteractionEnabled
             tile.button.usesIncreasedContrast = usesIncreasedContrast
             tile.pinButton.usesIncreasedContrast = usesIncreasedContrast
+            tile.button.usesReducedMotion = usesReducedMotion
+            tile.pinButton.usesReducedMotion = usesReducedMotion
             tile.contextMenu.delegate = self
             tile.button.onActivate = { [weak self] in self?.onSelect?(note.id) }
             tile.button.onQuickPreview = { [weak self, weak tile] in
@@ -342,7 +355,6 @@ class CollectionActionButton: PanelControlButton {
     var onCancel: (() -> Void)?
     var onMove: ((UInt16) -> Void)?
     private var hoverTrackingArea: NSTrackingArea?
-    private(set) var isHovered = false
     var usesIncreasedContrast = false {
         didSet { if usesIncreasedContrast != oldValue { needsDisplay = true } }
     }
@@ -398,8 +410,8 @@ class CollectionActionButton: PanelControlButton {
         super.updateTrackingAreas()
     }
 
-    override func mouseEntered(with event: NSEvent) { isHovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { isHovered = false; needsDisplay = true }
+    override func mouseEntered(with event: NSEvent) { setHovered(true) }
+    override func mouseExited(with event: NSEvent) { setHovered(false) }
 }
 
 final class NoteTileButton: CollectionActionButton {
@@ -468,12 +480,12 @@ final class NoteTileButton: CollectionActionButton {
 
     override func drawAppearance(in bounds: NSRect) {
         let pressed = isEnabled && cell?.isHighlighted == true
-        let hovered = isEnabled && isHovered
+        let hover = isEnabled ? hoverAmount : 0
         let focused = isEnabled && window?.isKeyWindow == true && window?.firstResponder === self
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
-        NSColor(white: pressed ? 0.16 : hovered ? 0.10 : 0.055, alpha: 1).setFill()
+        NSColor(white: pressed ? 0.16 : 0.055 + 0.045 * hover, alpha: 1).setFill()
         path.fill()
-        NSColor(white: focused ? 1 : isCurrent ? (usesIncreasedContrast ? 0.92 : 0.65) : usesIncreasedContrast ? 0.65 : hovered ? 0.38 : 0.22, alpha: 1).setStroke()
+        NSColor(white: focused ? 1 : isCurrent ? (usesIncreasedContrast ? 0.92 : 0.65) : usesIncreasedContrast ? 0.65 : 0.22 + 0.16 * hover, alpha: 1).setStroke()
         path.lineWidth = focused ? 2 : 1
         path.stroke()
         let paragraph = NSMutableParagraphStyle()
@@ -496,10 +508,10 @@ final class NoteTilePinButton: CollectionActionButton {
 
     override func drawAppearance(in bounds: NSRect) {
         let pressed = isEnabled && cell?.isHighlighted == true
-        let hovered = isEnabled && isHovered
+        let hover = isEnabled ? hoverAmount : 0
         let focused = isEnabled && window?.isKeyWindow == true && window?.firstResponder === self
-        if hovered || pressed || focused {
-            NSColor(white: pressed ? 0.22 : 0.14, alpha: 1).setFill()
+        if hover > 0 || pressed || focused {
+            NSColor(white: pressed ? 0.22 : focused ? 0.14 : 0.14 * hover, alpha: 1).setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6).fill()
         }
         if focused || usesIncreasedContrast {
@@ -512,7 +524,7 @@ final class NoteTilePinButton: CollectionActionButton {
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
                 .applying(.init(paletteColors: [NSColor(white: 0.92, alpha: 1)])))
         image?.draw(in: NSRect(x: 8, y: 7, width: 12, height: 14), from: .zero,
-                    operation: .sourceOver, fraction: !isEnabled ? 0.40 : isPinned || hovered || focused || pressed ? 1 : 0.65,
+                    operation: .sourceOver, fraction: !isEnabled ? 0.40 : isPinned || focused || pressed ? 1 : 0.65 + 0.35 * hover,
                     respectFlipped: true, hints: nil)
     }
 }

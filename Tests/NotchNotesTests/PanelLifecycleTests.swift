@@ -43,7 +43,7 @@ final class PanelLifecycleTests: XCTestCase {
                 if let firstMovement {
                     XCTAssertLessThanOrEqual(firstMovement, 0.050, "The first frame must not wait for a delayed start")
                 }
-                XCTAssertLessThanOrEqual(elapsed, expanding ? 0.160 : 0.140,
+                XCTAssertLessThanOrEqual(elapsed, expanding ? 0.290 : 0.230,
                                          "The \(expanding ? "opening" : "closing") transition must complete promptly on \(edge)")
                 if expanding {
                     assertSize(window.frame.size, equals: controller.contentSize)

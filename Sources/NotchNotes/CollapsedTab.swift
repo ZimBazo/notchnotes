@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 import SwiftUI
 
 struct CollapsedTab: NSViewRepresentable {
@@ -32,13 +31,9 @@ final class CollapsedTabControl: PanelControlButton {
     }
     var onOpen: (() -> Void)?
     lazy var pull = PanelPullGesture(view: self)
-    var usesReducedMotion = false {
-        didSet { if usesReducedMotion != oldValue { updateGrip(animated: false) } }
-    }
     private let grip = TabGripView()
     private var gripHorizontalConstraint: NSLayoutConstraint?
     private var hoverTrackingArea: NSTrackingArea?
-    private var isHovered = false
     private var wasPressed = false
 
     override init(frame: NSRect) {
@@ -61,7 +56,7 @@ final class CollapsedTabControl: PanelControlButton {
             grip.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
         updateGripPosition()
-        updateGrip(animated: false)
+        updateGrip()
         _ = pull
     }
 
@@ -75,7 +70,7 @@ final class CollapsedTabControl: PanelControlButton {
     override var canBecomeKeyView: Bool { isEnabled && !isHiddenOrHasHiddenAncestor }
 
     override var isEnabled: Bool {
-        didSet { if isEnabled != oldValue { updateGrip(animated: false) } }
+        didSet { if isEnabled != oldValue { updateGrip() } }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -104,22 +99,21 @@ final class CollapsedTabControl: PanelControlButton {
     }
 
     override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        updateGrip(animated: true)
+        setHovered(false)
     }
 
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
         if let window {
-            isHovered = EdgeSurface(edge: edge).path(in: bounds)
-                .contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+            setHovered(EdgeSurface(edge: edge).path(in: bounds)
+                .contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)), animated: false)
         }
-        updateGrip(animated: false)
+        updateGrip()
     }
 
     override func highlight(_ flag: Bool) {
         super.highlight(flag)
-        updateGrip(animated: false)
+        updateGrip()
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -138,7 +132,7 @@ final class CollapsedTabControl: PanelControlButton {
         let isPressed = cell?.isHighlighted == true
         if isPressed != wasPressed {
             wasPressed = isPressed
-            updateGrip(animated: false)
+            updateGrip()
         }
         guard isEnabled, window?.isKeyWindow == true, window?.firstResponder === self else { return }
         NSColor.white.setStroke()
@@ -157,25 +151,18 @@ final class CollapsedTabControl: PanelControlButton {
         gripHorizontalConstraint?.isActive = true
     }
 
-    private func updateGrip(animated: Bool) {
-        let alpha = !isEnabled ? 0.40 : cell?.isHighlighted == true ? 1 : isHovered ? 0.94 : 0.58
-        if animated && !usesReducedMotion {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.05
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                grip.animator().alphaValue = alpha
-            }
-        } else {
-            grip.layer?.removeAllAnimations()
-            grip.alphaValue = alpha
-        }
+    override func hoverAppearanceDidChange() {
+        updateGrip()
+    }
+
+    private func updateGrip() {
+        grip.alphaValue = !isEnabled ? 0.40 : cell?.isHighlighted == true ? 1 : 0.58 + 0.36 * hoverAmount
     }
 
     private func updateHover(at windowPoint: NSPoint) {
         let hovered = EdgeSurface(edge: edge).path(in: bounds).contains(convert(windowPoint, from: nil))
         guard hovered != isHovered else { return }
-        isHovered = hovered
-        updateGrip(animated: true)
+        setHovered(hovered)
     }
 
     @objc private func openPanel() { if isEnabled { onOpen?() } }

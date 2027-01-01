@@ -7,6 +7,7 @@ struct NotePicker: NSViewRepresentable {
     let action: () -> Void
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeNSView(context: Context) -> NotePickerControl {
         NotePickerControl(frame: .zero)
@@ -14,6 +15,7 @@ struct NotePicker: NSViewRepresentable {
 
     func updateNSView(_ button: NotePickerControl, context: Context) {
         button.usesIncreasedContrast = contrast == .increased
+        button.usesReducedMotion = reduceMotion
         button.isEnabled = isEnabled
         button.update(title: title, isShowingNotes: isShowingNotes, action: action)
     }
@@ -32,7 +34,6 @@ final class NotePickerControl: PanelControlButton {
     private let titleLabel = NSTextField(labelWithString: "")
     private let chevron = NSImageView()
     private var hoverTrackingArea: NSTrackingArea?
-    private var isHovered = false
 
     func update(title: String, isShowingNotes: Bool, action: @escaping () -> Void) {
         onToggle = action
@@ -107,19 +108,17 @@ final class NotePickerControl: PanelControlButton {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        needsDisplay = true
+        setHovered(true)
     }
 
     override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        needsDisplay = true
+        setHovered(false)
     }
 
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
         if let window {
-            isHovered = bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+            setHovered(bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)), animated: false)
         }
         needsDisplay = true
     }
@@ -138,10 +137,10 @@ final class NotePickerControl: PanelControlButton {
 
     override func drawAppearance(in bounds: NSRect) {
         let isPressed = cell?.isHighlighted == true
-        let ink = NSColor(white: !isEnabled ? 0.40 : isPressed || isHovered || isShowingNotes ? 1 : 0.65, alpha: 1)
+        let ink = NSColor(white: !isEnabled ? 0.40 : isPressed || isShowingNotes ? 1 : 0.65 + 0.35 * hoverAmount, alpha: 1)
         titleLabel.textColor = ink
         chevron.contentTintColor = ink
-        NSColor(white: !isEnabled ? 0 : isPressed ? 0.18 : isHovered || isShowingNotes ? 0.10 : 0, alpha: 1).setFill()
+        NSColor(white: !isEnabled ? 0 : isPressed ? 0.18 : isShowingNotes ? 0.10 : 0.10 * hoverAmount, alpha: 1).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
         let focused = isEnabled && window?.isKeyWindow == true && window?.firstResponder === self
         if focused || usesIncreasedContrast {

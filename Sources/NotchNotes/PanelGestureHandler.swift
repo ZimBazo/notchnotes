@@ -229,8 +229,8 @@ final class PanelGestureHandler {
             finishSwipe(id: id, target: target)
             return
         }
-        let duration = max(0.025, 0.10 * Double(abs(target - progress)))
-        let settlement = PanelMotion.animate(duration: duration, update: { [weak self] amount in
+        let profile = MotionProfile.swipeSettlement(remainingProgress: abs(target - progress))
+        let settlement = PanelMotion.animate(profile: profile, update: { [weak self] amount in
             guard let self, self.swipeID == id else { return }
             guard self.isEnabled() else { self.cancel(); return }
             self.onSwipeProgress(progress + (target - progress) * amount)

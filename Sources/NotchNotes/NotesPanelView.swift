@@ -59,7 +59,7 @@ struct NotesPanelView: View {
                                     onChange: controller.updatePanelPull,
                                     onEnd: { controller.endPanelPull($0, velocity: $1) })
                         .frame(width: 16, height: 64)
-                        .disabled((!controller.isExpanded && !controller.isTransitioning) || controller.isChangingPanelSize)
+                        .disabled(!controller.isExpanded && !controller.isTransitioning)
                 }
             }
         .clipShape(EdgeSurface(edge: controller.edge))
@@ -263,8 +263,11 @@ private struct QuietButtonAppearance: View {
                     .strokeBorder(showsFocus ? .white : contrast == .increased ? Color(white: 0.65) : .clear,
                                   lineWidth: showsFocus ? 2 : 1)
             }
-            .onHover { isHovered = $0 }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.05), value: isHovered)
+            .onHover { hovered in
+                withAnimation(reduceMotion ? nil : .timingCurve(0.20, 0, 0, 1, duration: MotionProfile.hover.duration)) {
+                    isHovered = hovered
+                }
+            }
     }
 }
 

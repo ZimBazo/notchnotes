@@ -433,7 +433,7 @@ final class PanelEnlargementTests: XCTestCase {
         XCTAssertEqual(fixture.store.selectedNote.body, source)
     }
 
-    func testAnimationBlocksReentrantCommandsAndOnlySignalsCompletedTransitions() throws {
+    func testSizeAnimationReversesFromVisibleFrameAndOnlySignalsCompletedTransitions() throws {
         let fixture = try EnlargementFixture(reduceMotion: false)
         defer { fixture.cleanUp() }
         let controller = fixture.controller
@@ -441,26 +441,39 @@ final class PanelEnlargementTests: XCTestCase {
         controller.setEnlargedPanel(true)
         XCTAssertTrue(controller.isEnlarged)
         XCTAssertTrue(controller.isChangingPanelSize)
-        XCTAssertFalse(controller.canToggleEnlargedPanel)
+        XCTAssertTrue(controller.canToggleEnlargedPanel)
         XCTAssertEqual(fixture.recorder.transitions, 0)
-        controller.setEnlargedPanel(false)
         fixture.pump(for: 0.05)
-        XCTAssertTrue(controller.isEnlarged)
-        XCTAssertNotEqual(fixture.window.frame, compactFrame)
+        let reversingFrame = fixture.window.frame
+        controller.setEnlargedPanel(false)
+        XCTAssertEqual(fixture.window.frame, reversingFrame, "Reversing must keep the displayed frame")
+        XCTAssertFalse(controller.isEnlarged)
+        fixture.finishTransition()
+        XCTAssertEqual(fixture.window.frame, compactFrame)
+        XCTAssertFalse(controller.isEnlarged)
+        XCTAssertEqual(fixture.recorder.transitions, 1, "An interrupted target must not emit feedback")
+
+        controller.setEnlargedPanel(true)
         fixture.finishTransition()
         XCTAssertTrue(controller.isEnlarged)
         XCTAssertFalse(controller.isChangingPanelSize)
-        XCTAssertEqual(fixture.recorder.transitions, 1)
+        XCTAssertEqual(fixture.recorder.transitions, 2)
 
         controller.setEnlargedPanel(false)
         XCTAssertTrue(controller.isChangingPanelSize)
-        XCTAssertFalse(controller.canToggleEnlargedPanel)
+        XCTAssertTrue(controller.canToggleEnlargedPanel)
+        fixture.pump(for: 0.05)
+        let returningFrame = fixture.window.frame
         controller.setEnlargedPanel(true)
+        XCTAssertEqual(fixture.window.frame, returningFrame)
         fixture.finishTransition()
-        XCTAssertFalse(controller.isEnlarged)
+        XCTAssertTrue(controller.isEnlarged)
         XCTAssertFalse(controller.isChangingPanelSize)
+        XCTAssertEqual(fixture.recorder.transitions, 3)
+        controller.setEnlargedPanel(false)
+        fixture.finishTransition()
         XCTAssertEqual(fixture.window.frame, compactFrame)
-        XCTAssertEqual(fixture.recorder.transitions, 2)
+        XCTAssertEqual(fixture.recorder.transitions, 4)
         XCTAssertTrue(controller.isExpanded)
     }
 
@@ -494,8 +507,6 @@ final class PanelEnlargementTests: XCTestCase {
             controller.setEdge(edge == .right ? .left : .right)
             controller.adjustSize(by: 100)
             controller.resetSize()
-            controller.collapse()
-            XCTAssertFalse(controller.beginPanelPull())
             XCTAssertEqual(controller.edge, edge)
             XCTAssertTrue(controller.isExpanded)
             fixture.finishTransition()
@@ -508,6 +519,97 @@ final class PanelEnlargementTests: XCTestCase {
             XCTAssertTrue(overlay.isEnabled)
             XCTAssertEqual(fixture.recorder.transitions, 2)
         }
+    }
+
+    func testPullAndCollapseCanInterruptEnlargementWithoutAStaleCompletion() throws {
+        let fixture = try EnlargementFixture(reduceMotion: false)
+        defer { fixture.cleanUp() }
+        let controller = fixture.controller
+        let compactFrame = fixture.window.frame
+        controller.setEnlargedPanel(true)
+        fixture.pump(for: 0.05)
+        let movingFrame = fixture.window.frame
+        let handle = try XCTUnwrap(fixture.descendants.compactMap { $0 as? PanelPullControl }.first)
+        XCTAssertTrue(handle.isEnabled, "The visible handle must accept an actual pointer grab")
+        XCTAssertTrue(controller.beginPanelPull())
+        XCTAssertFalse(controller.isChangingPanelSize)
+        XCTAssertEqual(fixture.window.frame, movingFrame)
+        controller.updatePanelPull(0)
+        XCTAssertEqual(fixture.window.frame, movingFrame)
+        controller.updatePanelPull(10_000)
+        controller.endPanelPull(false)
+        fixture.pump(for: 0.4)
+        XCTAssertFalse(controller.isExpanded)
+        XCTAssertFalse(controller.isEnlarged)
+        XCTAssertEqual(fixture.recorder.transitions, 0)
+        controller.expand()
+        fixture.pump(for: 0.3)
+        XCTAssertEqual(fixture.window.frame, compactFrame)
+        controller.setEnlargedPanel(true)
+        fixture.pump(for: 0.05)
+        controller.collapse()
+        fixture.pump(for: 0.4)
+        XCTAssertFalse(controller.isExpanded)
+        XCTAssertFalse(controller.isChangingPanelSize)
+        XCTAssertEqual(fixture.recorder.transitions, 0)
+    }
+
+    func testPinchCanReverseAnEnlargementBeforeItsAnimationFinishes() throws {
+        let fixture = try EnlargementFixture(reduceMotion: false)
+        defer { fixture.cleanUp() }
+        let compact = fixture.window.frame
+        fixture.sendPinch(phase: .began, amount: 0.2)
+        fixture.sendPinch(phase: .ended, amount: 0)
+        fixture.pump(for: 0.05)
+        XCTAssertTrue(fixture.controller.isChangingPanelSize)
+        let moving = fixture.window.frame
+        fixture.sendPinch(phase: .began, amount: -0.2)
+        fixture.sendPinch(phase: .ended, amount: 0)
+        XCTAssertEqual(fixture.window.frame, moving)
+        XCTAssertFalse(fixture.controller.isEnlarged)
+        fixture.finishTransition()
+        XCTAssertEqual(fixture.window.frame, compact)
+        XCTAssertEqual(fixture.recorder.transitions, 1)
+    }
+
+    func testReduceMotionDuringEnlargementFinishesAtTheTargetWithoutLateFrames() throws {
+        let fixture = try EnlargementFixture(reduceMotion: false)
+        defer { fixture.cleanUp() }
+        let controller = fixture.controller
+        controller.setEnlargedPanel(true)
+        fixture.pump(for: 0.04)
+        XCTAssertTrue(controller.isChangingPanelSize)
+        fixture.recorder.reduceMotion = true
+        controller.accessibilityMotionDidChange()
+        XCTAssertFalse(controller.isChangingPanelSize)
+        XCTAssertTrue(controller.isEnlarged)
+        XCTAssertTrue(try XCTUnwrap(fixture.descendants.compactMap { $0 as? PanelResizeView }.first).isEnabled)
+        let target = fixture.window.frame
+        fixture.pump(for: 0.4)
+        XCTAssertEqual(fixture.window.frame, target)
+        XCTAssertEqual(fixture.recorder.transitions, 1)
+    }
+
+    func testPullInterruptingRestorationClearsTheOldEnlargedSizeBeforeLaterResizing() throws {
+        let fixture = try EnlargementFixture(reduceMotion: false)
+        defer { fixture.cleanUp() }
+        let controller = fixture.controller
+        controller.setEnlargedPanel(true)
+        fixture.finishTransition()
+        controller.setEnlargedPanel(false)
+        fixture.pump(for: 0.05)
+        XCTAssertTrue(controller.beginPanelPull())
+        controller.endPanelPull(true)
+        fixture.pump(for: 0.3)
+        XCTAssertFalse(controller.isEnlarged)
+        controller.adjustSize(by: 800)
+        fixture.pump(for: 0.25)
+        let resizedCompact = fixture.window.frame
+        controller.setEnlargedPanel(true)
+        fixture.finishTransition()
+        XCTAssertGreaterThanOrEqual(fixture.window.frame.width, resizedCompact.width,
+                                    "A cancelled restoration must not retain an obsolete smaller enlargement")
+        XCTAssertGreaterThanOrEqual(fixture.window.frame.height, resizedCompact.height)
     }
 
     func testEnlargedPanelEditorAndCollectionOffscreenSnapshots() throws {
