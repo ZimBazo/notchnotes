@@ -10,7 +10,7 @@ enum ScreenEdge: String, CaseIterable {
 }
 
 @MainActor
-final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
+final class PanelController: NSObject, ObservableObject {
     @Published private(set) var isExpanded = false
     @Published var isPinned = false
     @Published private(set) var isPreviewingMarkdown = false
@@ -23,18 +23,39 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
     let textPreferences: DocumentTextPreferences
     @Published private(set) var contentOpacity = 0.0
     @Published private(set) var isTransitioning = false
+    @Published private(set) var isPullingPanel = false
+    @Published private(set) var isSwipingToNotes = false
+    @Published private(set) var isSwipingFromNotes = false
+    private(set) var backGestureProgress: CGFloat = 0
+    weak var swipeContentView: PanelSwipeContentView?
 
     private let store: NotesStore
     private let toolbarPreferences: ToolbarPreferences
     private let defaults: UserDefaults
     private let shouldReduceMotion: () -> Bool
+    private let haptics: PanelHaptics
+    private let gestureHandler: PanelGestureHandler
+    private enum SwipeNavigation { case panel, notes(showing: Bool), quickPreview }
+    private var swipeNavigation: SwipeNavigation?
+    private weak var swipeFirstResponder: NSResponder?
+    private struct PanelPull {
+        let startedExpanded: Bool
+        let initialProgress: CGFloat
+        let initialFrame: NSRect
+        let collapsed: NSRect
+        let expanded: NSRect
+        let firstResponder: NSResponder?
+        var progress: CGFloat
+    }
+    private var panelPull: PanelPull?
+    private var resizeSnap: PanelResizeEdges = []
+    private var hasResizeFeedbackBaseline = false
     private var panel: EdgePanel?
     private var resizeView: PanelResizeView?
     private var resizeStartFrame: NSRect?
     private var preferredSize: NSSize
     private var expandedCenterY: CGFloat?
-    private var frameAnimation: NSViewAnimation?
-    private var animationCompletion: (() -> Void)?
+    private var frameAnimation: PanelMotion?
     private var expansionFrames: (collapsed: NSRect, expanded: NSRect)?
     private var presentsPanel = false
     private var shortcut: GlobalShortcut?
@@ -49,12 +70,16 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
 
     init(store: NotesStore, toolbarPreferences: ToolbarPreferences, defaults: UserDefaults = .standard,
          textPreferences: DocumentTextPreferences? = nil,
+         haptics: PanelHaptics? = nil,
+         gestureHandler: PanelGestureHandler? = nil,
          shouldReduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
         self.store = store
         self.toolbarPreferences = toolbarPreferences
         self.defaults = defaults
         self.textPreferences = textPreferences ?? DocumentTextPreferences(defaults: defaults)
         self.shouldReduceMotion = shouldReduceMotion
+        self.haptics = haptics ?? PanelHaptics(preferences: toolbarPreferences)
+        self.gestureHandler = gestureHandler ?? PanelGestureHandler()
         edge = ScreenEdge(rawValue: defaults.string(forKey: "panel.screenEdge") ?? "") ?? .right
         let width = defaults.double(forKey: Self.widthPreferenceKey)
         let height = defaults.double(forKey: Self.heightPreferenceKey)
@@ -64,7 +89,9 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
     }
 
     var window: NSPanel? { panel }
-    var showsCollapsedTab: Bool { !isExpanded && !isTransitioning }
+    var showsCollapsedTab: Bool { !isExpanded && (!isTransitioning || isPullingPanel) }
+    var isSwipingNotes: Bool { isSwipingToNotes || isSwipingFromNotes }
+    var reducesMotion: Bool { shouldReduceMotion() }
 
     func start() {
         guard panel == nil, let screen = initialScreen else { return }
@@ -125,6 +152,254 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
         panel.acceptsKeyboard = false
         self.resizeView = resizeView
         self.panel = panel
+        configureGestures(for: panel)
+    }
+
+    private func configureGestures(for panel: EdgePanel) {
+        gestureHandler.isEnabled = { [weak self, weak panel] in
+            guard let self, let panel else { return false }
+            return (self.swipeNavigation != nil || !self.isPullingPanel)
+                && panel.attachedSheet == nil && !self.isTrackingNoteContextMenu(in: panel.contentView)
+        }
+        gestureHandler.swipeDirection = { [weak self] in self?.isExpanded == true ? .right : .left }
+        gestureHandler.canSwipe = { [weak self, weak panel] direction in
+            guard let self else { return false }
+            if !self.isExpanded { return direction == .left }
+            if self.noteCollection(in: panel?.contentView)?.isQuickPreviewOpen == true {
+                return direction == .right
+            }
+            return direction == .right || self.isShowingNotes
+        }
+        gestureHandler.canBeginSwipe = { [weak self, weak panel] event in
+            guard let self, let content = panel?.contentView else { return false }
+            let point = content.convert(event.locationInWindow, from: nil)
+            guard content.bounds.contains(point) else { return false }
+            if self.isExpanded {
+                return EdgeSurface(edge: self.edge).path(in: content.bounds).contains(point)
+            }
+            var target = content.hitTest(point)
+            while let view = target {
+                if let tab = view as? CollapsedTabControl {
+                    return tab.isEnabled && !tab.isHiddenOrHasHiddenAncestor
+                }
+                target = view.superview
+            }
+            return false
+        }
+        gestureHandler.canMagnify = { [weak self, weak panel] event in
+            guard let self, let panel, self.isExpanded, !self.isShowingNotes,
+                  !self.isPullingPanel, !self.isSwipingNotes,
+                  let content = panel.contentView else { return false }
+            var target = content.hitTest(content.convert(event.locationInWindow, from: nil))
+            while let view = target {
+                if let scroll = view as? NSScrollView, let text = scroll.documentView as? NSTextView {
+                    return text.isSelectable && (text is MarkdownTextView || text.accessibilityLabel() == "Просмотр Markdown")
+                }
+                target = view.superview
+            }
+            return false
+        }
+        gestureHandler.onSwipeBegan = { [weak self] in self?.beginSwipeNavigation() ?? false }
+        gestureHandler.onSwipeCancelled = { [weak self] in self?.finishSwipeNavigation(cancelled: true) }
+        gestureHandler.onSwipe = { [weak self] in
+            guard let self else { return }
+            if self.swipeNavigation != nil { self.finishSwipeNavigation(cancelled: false) }
+            else if self.isExpanded, self.gestureHandler.activeSwipeDirection == .left { self.closeNotes() }
+            else if self.isExpanded { self.navigateBack() }
+            else { self.expand() }
+        }
+        gestureHandler.onMagnificationBegan = { [weak self] in self?.textPreferences.beginMagnification() }
+        gestureHandler.onMagnify = { [weak self] delta in self?.textPreferences.magnify(by: delta) }
+        gestureHandler.onMagnificationEnded = { [weak self] cancelled in
+            self?.textPreferences.endMagnification(cancelled: cancelled)
+        }
+        gestureHandler.onSwipeProgress = { [weak self] progress in
+            guard let self else { return }
+            switch self.swipeNavigation {
+            case .panel:
+                guard let pull = self.panelPull else { return }
+                let target: CGFloat = pull.startedExpanded ? 0 : 1
+                self.updatePanelPullProgress(pull.initialProgress + (target - pull.initialProgress) * progress)
+            case .notes:
+                self.backGestureProgress = progress
+                self.swipeContentView?.present(showingNotes: self.isShowingNotes, progress: progress,
+                                              reduceMotion: self.shouldReduceMotion())
+            case .quickPreview, nil:
+                break
+            }
+        }
+        panel.handleGesture = { [weak self] event in
+            guard [.scrollWheel, .magnify, .swipe, .beginGesture, .endGesture, .flagsChanged].contains(event.type) else { return false }
+            return self?.gestureHandler.handle(event) ?? false
+        }
+    }
+
+    private func beginSwipeNavigation() -> Bool {
+        guard swipeNavigation == nil, !isPullingPanel,
+              let direction = gestureHandler.activeSwipeDirection,
+              let panel, panel.attachedSheet == nil else { return false }
+        if noteCollection(in: panel.contentView)?.isQuickPreviewOpen == true {
+            swipeNavigation = .quickPreview
+        } else if !isExpanded || (isShowingNotes && direction == .right) {
+            guard beginPanelPull() else { return false }
+            swipeNavigation = .panel
+        } else {
+            commitEditorInput()
+            swipeFirstResponder = panel.firstResponder
+            panel.makeFirstResponder(nil)
+            swipeNavigation = .notes(showing: direction == .right)
+            isSwipingToNotes = direction == .right
+            isSwipingFromNotes = direction == .left
+            swipeContentView?.present(showingNotes: isShowingNotes, progress: 0, reduceMotion: shouldReduceMotion())
+        }
+        return true
+    }
+
+    private func finishSwipeNavigation(cancelled: Bool) {
+        guard let navigation = swipeNavigation else { return }
+        swipeNavigation = nil
+        switch navigation {
+        case .panel:
+            // Progress has already reached the native endpoint; no second animation is needed.
+            endPanelPull(cancelled)
+        case let .notes(showing):
+            let previousResponder = swipeFirstResponder
+            swipeFirstResponder = nil
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                if !cancelled {
+                    panel?.makeFirstResponder(nil)
+                    isShowingNotes = showing
+                    focusRequest = UUID()
+                }
+                isSwipingToNotes = false
+                isSwipingFromNotes = false
+                backGestureProgress = 0
+                swipeContentView?.present(showingNotes: isShowingNotes, progress: nil,
+                                          reduceMotion: shouldReduceMotion())
+            }
+            if cancelled { restoreFocusAfterGesture(previousResponder) }
+        case .quickPreview:
+            if !cancelled { noteCollection(in: panel?.contentView)?.closeQuickPreview() }
+        }
+    }
+
+    func navigateBack() {
+        guard isExpanded, !isPullingPanel, panel?.attachedSheet == nil else { return }
+        if let collection = noteCollection(in: panel?.contentView), collection.isQuickPreviewOpen {
+            collection.closeQuickPreview()
+        } else if isShowingNotes {
+            collapse()
+        } else {
+            toggleNotes()
+        }
+    }
+
+    func beginPanelPull() -> Bool {
+        guard panelPull == nil, let panel, let screen = attachedScreen,
+              panel.attachedSheet == nil, !isTrackingNoteContextMenu(in: panel.contentView) else { return false }
+        noteCollection(in: panel.contentView)?.closeQuickPreview()
+        commitEditorInput()
+        endResize()
+        gestureHandler.cancel()
+        cancelFrameAnimation()
+        let collapsed = frame(on: screen, expanded: false)
+        let expanded = frame(on: screen, expanded: true)
+        let initialProgress = min(1, max(0, (panel.frame.width - collapsed.width)
+                                         / max(1, expanded.width - collapsed.width)))
+        panelPull = PanelPull(startedExpanded: isExpanded, initialProgress: initialProgress,
+                              initialFrame: panel.frame, collapsed: collapsed,
+                              expanded: expanded, firstResponder: panel.firstResponder,
+                              progress: initialProgress)
+        panel.makeFirstResponder(nil)
+        expansionFrames = (collapsed, expanded)
+        isPullingPanel = true
+        isTransitioning = true
+        resizeView?.isEnabled = false
+        return true
+    }
+
+    func updatePanelPull(_ translation: CGFloat) {
+        guard translation.isFinite, let pull = panelPull else { return }
+        let distance = max(1, pull.expanded.width - pull.collapsed.width)
+        let direction: CGFloat = edge == .right ? -1 : 1
+        updatePanelPullProgress(pull.initialProgress + translation * direction / distance)
+    }
+
+    private func updatePanelPullProgress(_ progress: CGFloat) {
+        guard progress.isFinite, var pull = panelPull, let panel else { return }
+        pull.progress = min(1, max(0, progress))
+        panelPull = pull
+        let progress = pull.progress
+        if progress == pull.initialProgress {
+            panel.setFrame(pull.initialFrame, display: true)
+            return
+        }
+        let start: NSRect
+        let end: NSRect
+        let amount: CGFloat
+        if progress < pull.initialProgress {
+            start = pull.collapsed
+            end = pull.initialFrame
+            amount = progress / pull.initialProgress
+        } else {
+            start = pull.initialFrame
+            end = pull.expanded
+            amount = (progress - pull.initialProgress) / (1 - pull.initialProgress)
+        }
+        // A native animation rounds width, height and origin independently. Interpolate
+        // through its captured frame so taking over never reconstructs a different shape.
+        // Integral dimensions keep NSWindow alignment from moving the attached edge by one point.
+        panel.setFrame(interpolatedFrame(from: start, to: end, progress: amount,
+                                         attachedX: edge == .right ? pull.collapsed.maxX : pull.collapsed.minX),
+                       display: true)
+    }
+
+    func endPanelPull(_ cancelled: Bool, velocity: CGFloat = 0) {
+        guard let pull = panelPull, let panel else { return }
+        panelPull = nil
+        isPullingPanel = false
+        let distance = max(1, pull.expanded.width - pull.collapsed.width)
+        let travelled = abs(pull.progress - pull.initialProgress) * distance
+        let expansionVelocity = velocity * (edge == .right ? -1 : 1)
+        let isFlick = velocity.isFinite && abs(velocity) >= 650 && travelled >= min(24, distance / 4)
+        let expands = cancelled ? pull.startedExpanded
+            : isFlick ? expansionVelocity > 0 : pull.progress >= 0.5
+        isExpanded = expands
+        panel.acceptsKeyboard = expands
+        if expands {
+            if !pull.startedExpanded { focusRequest = UUID() }
+            if presentsPanel {
+                NSApplication.shared.activate(ignoringOtherApps: true)
+                panel.makeKeyAndOrderFront(nil)
+            }
+        } else {
+            isShowingNotes = false
+            panel.makeFirstResponder(nil)
+            panel.resignKey()
+        }
+        if !cancelled && expands != pull.startedExpanded { haptics.alignment() }
+        reposition(animated: true, changesExpansion: true)
+        if expands && pull.startedExpanded { restoreFocusAfterGesture(pull.firstResponder) }
+    }
+
+    private func restoreFocusAfterGesture(_ responder: NSResponder?) {
+        guard let responder = responder as? NSView else { return }
+        let request = focusRequest
+        // Disabled native controls can lose first responder. Wait for SwiftUI to re-enable
+        // the same view, and leave any subsequent navigation's focus request alone.
+        DispatchQueue.main.async { [weak self, weak responder] in
+            guard let self, let panel = self.panel, let responder, self.isExpanded,
+                  !self.isPullingPanel, !self.isSwipingNotes,
+                  self.focusRequest == request, responder.window === panel else { return }
+            panel.makeFirstResponder(responder)
+        }
+    }
+
+    private func cancelPanelPull() {
+        guard panelPull != nil else { return }
+        endPanelPull(true)
     }
 
     private func installEventMonitors() {
@@ -177,6 +452,7 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
 
     func createNote() {
         guard panel?.attachedSheet == nil else { return }
+        gestureHandler.cancel()
         commitEditorInput()
         isShowingNotes = false
         isPreviewingMarkdown = false
@@ -191,6 +467,7 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
 
     func toggleMarkdownPreview() {
         guard panel?.attachedSheet == nil else { return }
+        gestureHandler.cancel()
         commitEditorInput()
         isShowingNotes = false
         isPreviewingMarkdown.toggle()
@@ -203,6 +480,7 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
 
     func toggleMarkdownSource() {
         guard panel?.attachedSheet == nil else { return }
+        gestureHandler.cancel()
         commitEditorInput()
         isShowingNotes = false
         isPreviewingMarkdown = false
@@ -215,6 +493,7 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
     }
 
     func expand() {
+        cancelPanelPull()
         guard !isExpanded, let panel, panel.attachedSheet == nil else { return }
         isExpanded = true
         focusRequest = UUID()
@@ -227,7 +506,10 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
     }
 
     func collapse() {
+        cancelPanelPull()
         guard isExpanded, panel?.attachedSheet == nil else { return }
+        gestureHandler.cancel()
+        noteCollection(in: panel?.contentView)?.closeQuickPreview()
         commitEditorInput()
         resizeView?.isEnabled = false
         isExpanded = false
@@ -240,6 +522,7 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
 
     func toggleNotes() {
         guard panel?.attachedSheet == nil else { return }
+        gestureHandler.cancel()
         if isShowingNotes {
             closeNotes()
         } else {
@@ -252,12 +535,14 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
 
     func closeNotes() {
         guard isShowingNotes, panel?.attachedSheet == nil else { return }
+        gestureHandler.cancel()
         isShowingNotes = false
         focusRequest = UUID()
     }
 
     func showNote(_ id: UUID) {
         guard panel?.attachedSheet == nil, store.notes.contains(where: { $0.id == id }) else { return }
+        gestureHandler.cancel()
         commitEditorInput()
         store.selectNote(id)
         isShowingNotes = false
@@ -267,11 +552,16 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
     }
 
     func handleEscape() {
-        if isShowingNotes { closeNotes() } else { collapse() }
+        if isPullingPanel { cancelPanelPull() }
+        else if let collection = noteCollection(in: panel?.contentView), collection.isQuickPreviewOpen {
+            collection.closeQuickPreview()
+        } else if isShowingNotes { closeNotes() } else { collapse() }
     }
 
     func setEdge(_ edge: ScreenEdge) {
         guard self.edge != edge, panel?.attachedSheet == nil else { return }
+        gestureHandler.cancel()
+        cancelPanelPull()
         resizeView?.isEnabled = false
         self.edge = edge
         defaults.set(edge.rawValue, forKey: edgePreferenceKey)
@@ -300,17 +590,43 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
     }
 
     private func beginResize() -> Bool {
-        guard isExpanded, let panel, panel.attachedSheet == nil else { return false }
+        guard isExpanded, !isPullingPanel, let panel, panel.attachedSheet == nil else { return false }
+        gestureHandler.cancel()
         cancelFrameAnimation()
         resizeStartFrame = panel.frame
+        resizeSnap = []
+        hasResizeFeedbackBaseline = false
+        haptics.resetResize()
         return true
     }
 
     private func resize(by delta: NSPoint, edges: PanelResizeEdges) {
         guard let start = resizeStartFrame, let panel, let screen = attachedScreen, isExpanded else { return }
-        let target = PanelGeometry.resizedFrame(from: start, delta: delta, edges: edges,
+        if !hasResizeFeedbackBaseline {
+            haptics.resetResize(boundaries: resizeBoundaries(for: start, from: start, edges: edges, screen: screen))
+            hasResizeFeedbackBaseline = true
+        }
+        var target = PanelGeometry.resizedFrame(from: start, delta: delta, edges: edges,
                                               screenFrame: screen.frame, visibleFrame: screen.visibleFrame,
                                               edge: edge)
+        var snappedDelta = delta
+        if edges.contains(.width) {
+            let snaps = abs(target.width - PanelGeometry.defaultSize.width) <= (resizeSnap.contains(.width) ? 12 : 6)
+            if snaps {
+                snappedDelta.x = (PanelGeometry.defaultSize.width - start.width) * (edge == .right ? -1 : 1)
+                resizeSnap.insert(.width)
+            } else { resizeSnap.remove(.width) }
+        }
+        if !edges.intersection([.top, .bottom]).isEmpty {
+            let snaps = abs(target.height - PanelGeometry.defaultSize.height) <= (resizeSnap.contains(.top) ? 12 : 6)
+            if snaps {
+                snappedDelta.y = (PanelGeometry.defaultSize.height - start.height) * (edges.contains(.top) ? 1 : -1)
+                resizeSnap.insert(.top)
+            } else { resizeSnap.remove(.top) }
+        }
+        target = PanelGeometry.resizedFrame(from: start, delta: snappedDelta, edges: edges,
+                                            screenFrame: screen.frame, visibleFrame: screen.visibleFrame, edge: edge)
+        haptics.updateResizeBoundaries(resizeBoundaries(for: target, from: start, edges: edges, screen: screen))
         contentSize = target.size
         preferredSize = target.size
         expandedCenterY = target.midY
@@ -320,7 +636,30 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
     private func endResize() {
         guard resizeStartFrame != nil else { return }
         resizeStartFrame = nil
+        resizeSnap = []
+        hasResizeFeedbackBaseline = false
+        haptics.resetResize()
         saveSize()
+    }
+
+    private func resizeBoundaries(for target: NSRect, from start: NSRect,
+                                  edges: PanelResizeEdges, screen: NSScreen) -> Set<PanelHaptics.ResizeBoundary> {
+        let limits = [-1_000_000.0, 1_000_000.0].map { distance in
+            PanelGeometry.resizedFrame(from: start, delta: NSPoint(x: distance, y: distance), edges: edges,
+                                       screenFrame: screen.frame, visibleFrame: screen.visibleFrame, edge: edge)
+        }
+        var boundaries = Set<PanelHaptics.ResizeBoundary>()
+        if edges.contains(.width) {
+            if abs(target.width - limits.map(\.width).min()!) < 0.5 { boundaries.insert(.minimumWidth) }
+            if abs(target.width - limits.map(\.width).max()!) < 0.5 { boundaries.insert(.maximumWidth) }
+            if abs(target.width - PanelGeometry.defaultSize.width) < 0.5 { boundaries.insert(.standardWidth) }
+        }
+        if !edges.intersection([.top, .bottom]).isEmpty {
+            if abs(target.height - limits.map(\.height).min()!) < 0.5 { boundaries.insert(.minimumHeight) }
+            if abs(target.height - limits.map(\.height).max()!) < 0.5 { boundaries.insert(.maximumHeight) }
+            if abs(target.height - PanelGeometry.defaultSize.height) < 0.5 { boundaries.insert(.standardHeight) }
+        }
+        return boundaries
     }
 
     private func saveSize() {
@@ -329,6 +668,14 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
     }
 
     func shutdown() {
+        gestureHandler.cancel()
+        panelPull = nil
+        isPullingPanel = false
+        isTransitioning = false
+        isSwipingToNotes = false
+        isSwipingFromNotes = false
+        swipeFirstResponder = nil
+        backGestureProgress = 0
         resizeView?.isEnabled = false
         cancelFrameAnimation()
         shortcut = nil
@@ -362,6 +709,12 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
         return view.subviews.contains { isTrackingNoteContextMenu(in: $0) }
     }
 
+    private func noteCollection(in view: NSView?) -> NotesCollectionView? {
+        guard let view else { return nil }
+        if let collection = view as? NotesCollectionView { return collection }
+        return view.subviews.lazy.compactMap { self.noteCollection(in: $0) }.first
+    }
+
     private var attachedScreen: NSScreen? {
         if let attachedDisplayID,
            let screen = NSScreen.screens.first(where: { displayID(for: $0) == attachedDisplayID }) {
@@ -389,6 +742,13 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
 
     private func reposition(animated: Bool, changesExpansion: Bool = false) {
         guard let panel, let screen = attachedScreen else { return }
+        gestureHandler.cancel()
+        if let pull = panelPull {
+            panelPull = nil
+            isPullingPanel = false
+            isExpanded = pull.startedExpanded
+            panel.acceptsKeyboard = isExpanded
+        }
         cancelFrameAnimation()
         attachedDisplayID = displayID(for: screen)
         let target = frame(on: screen, expanded: isExpanded)
@@ -419,12 +779,9 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
             return
         }
 
-        let animation = NSViewAnimation(viewAnimations: [[
-            .target: panel,
-            .startFrame: NSValue(rect: panel.frame),
-            .endFrame: NSValue(rect: target)
-        ]])
-        let baseDuration = isExpanded ? 0.24 : 0.20
+        let start = panel.frame
+        let duration: TimeInterval
+        let baseDuration = isExpanded ? 0.12 : 0.10
         if changesExpansion {
             let collapsed = frame(on: screen, expanded: false)
             let expanded = frame(on: screen, expanded: true)
@@ -432,27 +789,29 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
             updateContentOpacity(for: panel.frame)
             let fullDistance = frameDistance(from: collapsed, to: expanded)
             let remainingDistance = frameDistance(from: panel.frame, to: target)
-            animation.duration = max(0.07, baseDuration * min(1, remainingDistance / max(1, fullDistance)))
+            duration = max(0.025, baseDuration * min(1, remainingDistance / max(1, fullDistance)))
         } else {
             contentOpacity = isExpanded ? 1 : 0
-            animation.duration = 0.18
+            duration = 0.10
         }
         isTransitioning = true
-        animation.animationCurve = changesExpansion && isExpanded ? .easeOut : .easeInOut
-        animation.animationBlockingMode = .nonblocking
-        animation.frameRate = Float(max(60, screen.maximumFramesPerSecond))
-        animation.delegate = self
-        frameAnimation = animation
-        animationCompletion = completion
-        animation.start()
+        frameAnimation = PanelMotion.animate(duration: duration, update: { [weak self, weak panel] progress in
+            guard let self, let panel else { return }
+            panel.setFrame(self.interpolatedFrame(from: start, to: target, progress: progress,
+                                                  attachedX: changesExpansion
+                                                    ? (self.edge == .right ? target.maxX : target.minX) : nil),
+                           display: true)
+        }, completion: { [weak self] in
+            self?.frameAnimation = nil
+            completion()
+        })
     }
 
     private func cancelFrameAnimation() {
         let animation = frameAnimation
         frameAnimation = nil
-        animationCompletion = nil
         expansionFrames = nil
-        animation?.stop()
+        animation?.cancel()
     }
 
     private func frameDistance(from start: NSRect, to end: NSRect) -> CGFloat {
@@ -460,25 +819,26 @@ final class PanelController: NSObject, ObservableObject, NSAnimationDelegate {
             abs(end.width - start.width), abs(end.height - start.height))
     }
 
+    private func interpolatedFrame(from start: NSRect, to end: NSRect, progress: CGFloat,
+                                   attachedX: CGFloat?) -> NSRect {
+        let width = (start.width + (end.width - start.width) * progress).rounded()
+        let y = (start.minY + (end.minY - start.minY) * progress).rounded(.down)
+        // NSWindow aligns its frame to whole points. Derive the top from the center
+        // instead of rounding height independently, which makes a horizontal pull bob.
+        let centerY = start.midY + (end.midY - start.midY) * progress
+        let height = (2 * (centerY - y)).rounded()
+        let x = attachedX.map { edge == .right ? $0 - width : $0 }
+            ?? (start.minX + (end.minX - start.minX) * progress)
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
     private func updateContentOpacity(for frame: NSRect) {
         guard let (collapsed, expanded) = expansionFrames else { return }
         let widthProgress = (frame.width - collapsed.width) / max(1, expanded.width - collapsed.width)
-        let heightProgress = (frame.height - collapsed.height) / max(1, expanded.height - collapsed.height)
-        let progress = min(widthProgress, heightProgress)
-        // Reveal text once the surface has room for it, following the actual window frame.
-        let reveal = min(1, max(0, (progress - 0.18) / 0.62))
-        contentOpacity = Double(reveal * reveal * (3 - 2 * reveal))
-    }
-
-    nonisolated func animationDidEnd(_ animation: NSAnimation) {
-        // Nonblocking animations started here run on the main run loop.
-        MainActor.assumeIsolated {
-            guard animation === frameAnimation else { return }
-            let completion = animationCompletion
-            frameAnimation = nil
-            animationCompletion = nil
-            completion?()
-        }
+        // The surface clips the document. Keep text readable instead of fading it
+        // for most of a short transition, and avoid publishing every animation frame.
+        let opacity = widthProgress > 0 ? 1.0 : 0.0
+        if contentOpacity != opacity { contentOpacity = opacity }
     }
 }
 
@@ -487,9 +847,24 @@ private final class EdgePanel: NSPanel {
     var acceptsKeyboard = true
     var onEscape: (() -> Void)?
     var onFrameChange: ((NSRect) -> Void)?
+    var handleGesture: ((NSEvent) -> Bool)?
 
     override var canBecomeKey: Bool { acceptsKeyboard }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type != .scrollWheel, handleGesture?(event) == true { return }
+        super.sendEvent(event)
+    }
+
+    override func wantsScrollEventsForSwipeTracking(on axis: NSEvent.GestureAxis) -> Bool {
+        axis == .horizontal
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if handleGesture?(event) == true { return }
+        super.scrollWheel(with: event)
+    }
 
     override func setFrame(_ frameRect: NSRect, display flag: Bool) {
         super.setFrame(frameRect, display: flag)

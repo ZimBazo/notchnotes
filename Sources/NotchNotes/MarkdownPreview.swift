@@ -7,6 +7,7 @@ struct MarkdownPreview: NSViewRepresentable {
     let noteID: UUID
     let focusRequest: UUID
     var bodyFontSize: CGFloat = 16
+    var isSuspendedForGesture = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -21,7 +22,7 @@ struct MarkdownPreview: NSViewRepresentable {
 
         let textView = TaskPreviewTextView(frame: .zero)
         textView.isEditable = false
-        textView.isInteractionEnabled = isEnabled
+        textView.isInteractionEnabled = isEnabled && !isSuspendedForGesture
         textView.drawsBackground = false
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
@@ -51,10 +52,12 @@ struct MarkdownPreview: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let textView = scroll.documentView as? TaskPreviewTextView else { return }
         let coordinator = context.coordinator
-        let becameEnabled = isEnabled && !textView.isInteractionEnabled
+        let resumesAfterGesture = coordinator.parent.isSuspendedForGesture && !isSuspendedForGesture
+        let canInteract = isEnabled && !isSuspendedForGesture
+        let becameEnabled = canInteract && !textView.isInteractionEnabled
         coordinator.parent = self
-        coordinator.isEnabled = isEnabled
-        textView.isInteractionEnabled = isEnabled
+        coordinator.isEnabled = canInteract
+        textView.isInteractionEnabled = canInteract
         let noteChanged = coordinator.noteID != noteID
         if coordinator.source != source || noteChanged || coordinator.bodyFontSize != bodyFontSize {
             let selection = textView.selectedRange()
@@ -73,9 +76,9 @@ struct MarkdownPreview: NSViewRepresentable {
                                                   length: min(selection.length, max(0, length - selection.location))))
             }
         }
-        if coordinator.focusRequest != focusRequest || becameEnabled {
+        if coordinator.focusRequest != focusRequest || (becameEnabled && !resumesAfterGesture) {
             coordinator.focusRequest = focusRequest
-            if isEnabled {
+            if canInteract {
                 DispatchQueue.main.async {
                     if textView.isInteractionEnabled { textView.window?.makeFirstResponder(textView) }
                 }

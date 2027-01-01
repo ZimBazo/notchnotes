@@ -69,7 +69,7 @@ final class NotesCollectionTests: XCTestCase {
         let note = try XCTUnwrap(view.tiles[notes[1].id])
         XCTAssertTrue(scratchpad.pinButton.isHidden)
         XCTAssertFalse(scratchpad.pinButton.isEnabled)
-        XCTAssertNil(scratchpad.button.menu)
+        XCTAssertEqual(scratchpad.button.menu?.items.filter { !$0.isHidden }.map(\.title), ["Быстрый просмотр"])
         XCTAssertFalse(note.pinButton.isHidden)
         XCTAssertTrue(note.pinButton.superview === note.button.superview)
         XCTAssertFalse(note.pinButton.isDescendant(of: note.button))
@@ -166,6 +166,9 @@ final class NotesCollectionTests: XCTestCase {
         second.button.keyDown(with: key(125))
         XCTAssertTrue(window.firstResponder === third.button)
         third.button.keyDown(with: key(49))
+        XCTAssertEqual(selected, notes[1].id)
+        XCTAssertEqual(view.quickPreview.noteID, notes[2].id)
+        third.button.keyDown(with: key(36))
         XCTAssertEqual(selected, notes[2].id)
         third.button.keyDown(with: key(125))
         XCTAssertTrue(window.firstResponder === third.button, "Down at the bottom edge should keep focus in place")
@@ -245,6 +248,36 @@ final class NotesCollectionTests: XCTestCase {
         XCTAssertEqual(NoteTileView.excerpt(for: Note(body: " \n ")), "Пустая заметка")
         XCTAssertEqual(NoteTileView.excerpt(for: Note(id: Note.scratchpadID, body: "Первая мысль\nВторая", isScratchpad: true)), "Первая мысль\nВторая")
         XCTAssertEqual(NoteTileView.excerpt(for: Note(body: "# Код\n```swift\nlet x = 1\n```")), "let x = 1")
+    }
+
+    func testTileContentRefreshesAfterBodyEditWithoutTimestampChangeAndMetadataStaysLive() throws {
+        prepareApp()
+        var note = Note(body: "# **Первый заголовок**\nСтарый **фрагмент**")
+        let tile = NoteTileView(noteID: note.id)
+        tile.update(note: note, isCurrent: false)
+        XCTAssertEqual(tile.button.noteTitle, "Первый заголовок")
+        XCTAssertEqual(tile.button.excerpt, "Старый фрагмент")
+
+        note.isPinned = true
+        tile.update(note: note, isCurrent: true)
+        XCTAssertTrue(tile.button.isCurrent)
+        XCTAssertTrue(tile.pinButton.isPinned)
+        XCTAssertEqual(tile.contextMenu.item(at: 0)?.title, "Открепить")
+
+        let timestamp = note.updatedAt
+        note.body = "# Второй заголовок\nНовый [фрагмент](https://example.com)"
+        tile.update(note: note, isCurrent: false)
+        XCTAssertEqual(note.updatedAt, timestamp, "Cache invalidation must follow body changes, not timestamps")
+        XCTAssertEqual(tile.button.noteTitle, "Второй заголовок")
+        XCTAssertEqual(tile.button.excerpt, "Новый фрагмент")
+        XCTAssertEqual(tile.button.accessibilityLabel(), "Второй заголовок")
+        XCTAssertTrue(try XCTUnwrap(tile.button.accessibilityHelp()).hasPrefix("Новый фрагмент."))
+        XCTAssertTrue(try XCTUnwrap(tile.pinButton.accessibilityLabel()).contains("Второй заголовок"))
+
+        note.body = " \n "
+        tile.update(note: note, isCurrent: false)
+        XCTAssertEqual(tile.button.noteTitle, "Новая заметка")
+        XCTAssertEqual(tile.button.excerpt, "Пустая заметка")
     }
 
     func testCaptureCollectionWithoutShowingWindows() throws {

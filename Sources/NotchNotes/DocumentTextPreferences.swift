@@ -9,6 +9,9 @@ final class DocumentTextPreferences: ObservableObject {
 
     @Published private(set) var pointSize: CGFloat
     private let defaults: UserDefaults
+    private var magnificationStartSize: CGFloat?
+    private var magnificationBaseSize: CGFloat = 16
+    private var magnificationAmount: CGFloat = 0
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -23,13 +26,40 @@ final class DocumentTextPreferences: ObservableObject {
     func increase() { setPointSize(pointSize + 2) }
     func decrease() { setPointSize(pointSize - 2) }
 
+    func beginMagnification() {
+        magnificationStartSize = pointSize
+        magnificationBaseSize = pointSize
+        magnificationAmount = 0
+    }
+
+    func magnify(by delta: CGFloat) {
+        guard delta.isFinite else { return }
+        if magnificationStartSize == nil { beginMagnification() }
+        magnificationAmount += delta
+        let desiredSize = magnificationBaseSize * (1 + magnificationAmount)
+        setPointSize(desiredSize)
+        if desiredSize <= Self.range.lowerBound || desiredSize >= Self.range.upperBound {
+            magnificationBaseSize = pointSize
+            magnificationAmount = 0
+        }
+    }
+
+    func endMagnification(cancelled: Bool = false) {
+        if cancelled, let magnificationStartSize { setPointSize(magnificationStartSize) }
+        magnificationStartSize = nil
+        magnificationAmount = 0
+    }
+
     func reset() {
         pointSize = Self.defaultPointSize
         defaults.removeObject(forKey: Self.preferenceKey)
     }
 
     private func setPointSize(_ value: CGFloat) {
-        pointSize = min(Self.range.upperBound, max(Self.range.lowerBound, value))
+        guard !value.isNaN else { return }
+        let size = min(Self.range.upperBound, max(Self.range.lowerBound, value))
+        guard size != pointSize else { return }
+        pointSize = size
         defaults.set(Double(pointSize), forKey: Self.preferenceKey)
     }
 }

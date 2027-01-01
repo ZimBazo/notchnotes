@@ -10,6 +10,7 @@ struct NotesCollection: NSViewRepresentable {
     let onDelete: (UUID) -> Void
     let onTogglePin: (UUID) -> Void
     let onCancel: () -> Void
+    var bodyFontSize: CGFloat = 16
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isEnabled) private var isEnabled
 
@@ -18,6 +19,7 @@ struct NotesCollection: NSViewRepresentable {
     func updateNSView(_ view: NotesCollectionView, context: Context) {
         view.usesIncreasedContrast = contrast == .increased
         view.isInteractionEnabled = isEnabled
+        view.bodyFontSize = bodyFontSize
         view.update(notes: notes, selectedNoteID: selectedNoteID, focusRequest: focusRequest,
                     onSelect: onSelect, onDelete: onDelete, onTogglePin: onTogglePin, onCancel: onCancel)
     }
@@ -30,9 +32,13 @@ final class NotesCollectionView: NSScrollView, NSMenuDelegate {
     private(set) var orderedIDs: [UUID] = []
     private(set) var columnCount = 2
     private(set) var isContextMenuOpen = false
+    let quickPreview = NoteQuickPreview()
+    var bodyFontSize: CGFloat = 16
+    var isQuickPreviewOpen: Bool { quickPreview.isShown }
     var isInteractionEnabled = true {
         didSet {
             guard isInteractionEnabled != oldValue else { return }
+            if !isInteractionEnabled { quickPreview.close(restoringFocus: false) }
             for tile in tiles.values { tile.isInteractionEnabled = isInteractionEnabled }
             if isInteractionEnabled { focusCollectionIfNeeded() }
         }
@@ -87,6 +93,7 @@ final class NotesCollectionView: NSScrollView, NSMenuDelegate {
         self.selectedNoteID = selectedNoteID
         let ids = Set(notes.map(\.id))
         for id in Array(tiles.keys) where !ids.contains(id) {
+            if quickPreview.noteID == id { quickPreview.close(restoringFocus: false) }
             tiles.removeValue(forKey: id)?.removeFromSuperview()
         }
         orderedIDs = notes.map(\.id)
@@ -105,6 +112,10 @@ final class NotesCollectionView: NSScrollView, NSMenuDelegate {
             tile.pinButton.usesIncreasedContrast = usesIncreasedContrast
             tile.contextMenu.delegate = self
             tile.button.onActivate = { [weak self] in self?.onSelect?(note.id) }
+            tile.button.onQuickPreview = { [weak self, weak tile] in
+                guard let self, self.isInteractionEnabled, let tile else { return }
+                self.quickPreview.show(note: note, from: tile.button, bodyFontSize: self.bodyFontSize)
+            }
             tile.pinButton.onActivate = { [weak self] in
                 guard !note.isScratchpad else { return }
                 self?.onTogglePin?(note.id)
@@ -135,6 +146,13 @@ final class NotesCollectionView: NSScrollView, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) { isContextMenuOpen = true }
     func menuDidClose(_ menu: NSMenu) { isContextMenuOpen = false }
+
+    func closeQuickPreview() { quickPreview.close() }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window { quickPreview.close(restoringFocus: false) }
+        super.viewWillMove(toWindow: newWindow)
+    }
 
     override func layout() {
         super.layout()
@@ -215,6 +233,10 @@ final class NoteTileView: NSView {
     }
     private let pinMenuItem = NSMenuItem(title: "Закрепить", action: #selector(togglePin), keyEquivalent: "")
     private let deleteMenuItem = NSMenuItem(title: "Удалить…", action: #selector(deleteNote), keyEquivalent: "")
+    private let previewMenuItem = NSMenuItem(title: "Быстрый просмотр", action: #selector(previewNote), keyEquivalent: "")
+    private let deleteSeparator = NSMenuItem.separator()
+    private let previewSeparator = NSMenuItem.separator()
+    private var renderedContent: (body: String, isScratchpad: Bool)?
     override var isFlipped: Bool { true }
 
     init(noteID: UUID) {
@@ -225,29 +247,38 @@ final class NoteTileView: NSView {
         contextMenu.autoenablesItems = false
         pinMenuItem.target = self
         deleteMenuItem.target = self
+        previewMenuItem.target = self
         contextMenu.addItem(pinMenuItem)
-        contextMenu.addItem(.separator())
+        contextMenu.addItem(deleteSeparator)
         contextMenu.addItem(deleteMenuItem)
+        contextMenu.addItem(previewSeparator)
+        contextMenu.addItem(previewMenuItem)
         setAccessibilityElement(false)
     }
 
     required init?(coder: NSCoder) { nil }
 
     func update(note: Note, isCurrent: Bool) {
-        button.noteTitle = note.title
-        button.excerpt = Self.excerpt(for: note)
+        // Swipe progress can update the host without changing any note text.
+        if renderedContent?.body != note.body || renderedContent?.isScratchpad != note.isScratchpad {
+            let title = note.title
+            button.noteTitle = title
+            button.excerpt = Self.excerpt(for: note, title: title)
+            renderedContent = (note.body, note.isScratchpad)
+        }
+        let title = button.noteTitle
         button.isCurrent = isCurrent
         button.hasPinButton = !note.isScratchpad
-        button.setAccessibilityLabel(note.title)
+        button.setAccessibilityLabel(title)
         button.setAccessibilitySelected(isCurrent)
         button.setAccessibilityValue([isCurrent ? "Текущая заметка" : nil,
                                       note.isPinned ? "Закреплена" : nil].compactMap { $0 }.joined(separator: ". "))
-        button.setAccessibilityHelp(note.isScratchpad ? button.excerpt : button.excerpt + ". Действия с заметкой: Shift+F10.")
-        button.toolTip = "Открыть: \(note.title)"
+        button.setAccessibilityHelp(button.excerpt + ". Быстрый просмотр: Пробел или усиленное нажатие. Действия с заметкой: Shift+F10.")
+        button.toolTip = "Открыть: \(title). Быстрый просмотр: Пробел или усиленное нажатие."
         pinButton.isPinned = note.isPinned
         pinButton.isHidden = note.isScratchpad
         let pinAction = note.isPinned ? "Открепить" : "Закрепить"
-        pinButton.setAccessibilityLabel("\(pinAction) заметку «\(note.title)»")
+        pinButton.setAccessibilityLabel("\(pinAction) заметку «\(title)»")
         pinButton.setAccessibilityValue(note.isPinned ? "Закреплена" : "Не закреплена")
         pinButton.toolTip = "\(pinAction) заметку"
         pinMenuItem.title = pinAction
@@ -262,12 +293,17 @@ final class NoteTileView: NSView {
         pinButton.isEnabled = isInteractionEnabled && !pinButton.isHidden
         pinMenuItem.isEnabled = pinButton.isEnabled
         deleteMenuItem.isEnabled = pinButton.isEnabled
-        button.menu = pinButton.isEnabled ? contextMenu : nil
+        previewMenuItem.isEnabled = isInteractionEnabled
+        for item in [pinMenuItem, deleteSeparator, deleteMenuItem, previewSeparator] {
+            item.isHidden = pinButton.isHidden
+        }
+        button.menu = isInteractionEnabled ? contextMenu : nil
         pinButton.menu = button.menu
     }
 
     @objc private func togglePin() { if pinButton.isEnabled { pinButton.performClick(nil) } }
     @objc private func deleteNote() { if deleteMenuItem.isEnabled { onDelete?() } }
+    @objc private func previewNote() { if previewMenuItem.isEnabled { button.onQuickPreview?() } }
 
     override func layout() {
         super.layout()
@@ -276,6 +312,10 @@ final class NoteTileView: NSView {
     }
 
     static func excerpt(for note: Note) -> String {
+        excerpt(for: note, title: note.title)
+    }
+
+    private static func excerpt(for note: Note, title: String) -> String {
         if note.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Пустая заметка" }
         let source = note.body as NSString
         let document = MarkdownDocument(note.body)
@@ -290,7 +330,7 @@ final class NoteTileView: NSView {
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? nil : text
         }
-        if !note.isScratchpad, let titleIndex = lines.firstIndex(of: note.title) {
+        if !note.isScratchpad, let titleIndex = lines.firstIndex(of: title) {
             lines.removeFirst(titleIndex + 1)
         }
         return String(lines.joined(separator: "\n").prefix(600))
@@ -363,10 +403,68 @@ class CollectionActionButton: PanelControlButton {
 }
 
 final class NoteTileButton: CollectionActionButton {
+    var onQuickPreview: (() -> Void)?
     var noteTitle = ""
     var excerpt = ""
     var isCurrent = false
     var hasPinButton = true
+    private var didForceClick = false
+    private var isTrackingPress = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        pressureConfiguration = NSPressureConfiguration(pressureBehavior: .primaryDeepClick)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49 {
+            if isEnabled, !event.isARepeat { onQuickPreview?() }
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled, let window else { return }
+        if event.modifierFlags.contains(.control), let menu {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
+        window.makeFirstResponder(self)
+        didForceClick = false
+        isTrackingPress = true
+        highlight(true)
+        defer {
+            isTrackingPress = false
+            highlight(false)
+        }
+        // Track pressure alongside the click so releasing a Force click cannot open the note.
+        while let next = window.nextEvent(matching: [.leftMouseUp, .leftMouseDragged, .pressure],
+                                          until: .distantFuture, inMode: .eventTracking, dequeue: true) {
+            switch next.type {
+            case .pressure:
+                pressureChange(with: next)
+            case .leftMouseDragged:
+                highlight(isEnabled && !didForceClick && bounds.contains(convert(next.locationInWindow, from: nil)))
+            case .leftMouseUp:
+                if isEnabled, !didForceClick, bounds.contains(convert(next.locationInWindow, from: nil)) {
+                    _ = sendAction(action, to: target)
+                }
+                return
+            default: break
+            }
+        }
+    }
+
+    override func pressureChange(with event: NSEvent) {
+        guard isEnabled, isTrackingPress, event.stage >= 2, !didForceClick,
+              bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        didForceClick = true
+        highlight(false)
+        onQuickPreview?()
+    }
 
     override func drawAppearance(in bounds: NSRect) {
         let pressed = isEnabled && cell?.isHighlighted == true

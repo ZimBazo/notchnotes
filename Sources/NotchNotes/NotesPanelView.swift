@@ -31,20 +31,34 @@ struct NotesPanelView: View {
                         .allowsHitTesting(false)
                 }
             }
-            // Overlay content stays mounted without imposing its expanded size on the surface.
-            .overlay(alignment: controller.edge == .right ? .trailing : .leading) {
+            // Keep the toolbar and text start inside the growing surface rather than
+            // revealing the middle of a full-size editor centered behind a small window.
+            .overlay(alignment: .topLeading) {
                 editorPanel
                     .padding(.horizontal, 28)
                     .padding(.vertical, 22)
                     .frame(width: controller.contentSize.width, height: controller.contentSize.height)
                     .opacity(controller.contentOpacity)
-                    .disabled(!controller.isExpanded)
-                    .allowsHitTesting(controller.isExpanded)
-                    .accessibilityHidden(!controller.isExpanded)
+                    .disabled(!controller.isExpanded || controller.isPullingPanel)
+                    .allowsHitTesting(controller.isExpanded && !controller.isPullingPanel)
+                    .accessibilityHidden(!controller.isExpanded || controller.isPullingPanel)
             }
             .overlay {
                 if controller.showsCollapsedTab {
-                    CollapsedTab(edge: controller.edge, action: controller.expand)
+                    CollapsedTab(edge: controller.edge, action: controller.expand,
+                                 onBeginPull: controller.beginPanelPull,
+                                 onPull: controller.updatePanelPull,
+                                 onEndPull: { controller.endPanelPull($0, velocity: $1) })
+                }
+            }
+            .overlay(alignment: controller.edge == .right ? .leading : .trailing) {
+                if (controller.isExpanded || controller.isTransitioning) && !controller.showsCollapsedTab {
+                    PanelPullHandle(onCollapse: controller.collapse,
+                                    onBegin: controller.beginPanelPull,
+                                    onChange: controller.updatePanelPull,
+                                    onEnd: { controller.endPanelPull($0, velocity: $1) })
+                        .frame(width: 16, height: 64)
+                        .disabled(!controller.isExpanded && !controller.isTransitioning)
                 }
             }
         .clipShape(EdgeSurface(edge: controller.edge))
@@ -105,61 +119,22 @@ struct NotesPanelView: View {
     var editorPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             toolbar
-            ZStack(alignment: .topLeading) {
-                if store.selectedNote.body.isEmpty && !controller.isPreviewingMarkdown && !controller.isShowingNotes {
-                    Text("Записать мысль…")
-                        .font(.system(size: textPreferences.pointSize))
-                        .foregroundStyle(secondaryInk)
-                        .padding(.top, 9)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-                LiveMarkdownEditor(
-                    text: bodyBinding(for: store.selectedNoteID),
-                    noteID: store.selectedNoteID,
+            PanelSwipeContent(
+                controller: controller,
+                document: documentContent,
+                collection: NotesCollection(
+                    notes: store.notes,
+                    selectedNoteID: store.selectedNoteID,
                     focusRequest: controller.focusRequest,
-                    isEditing: !controller.isPreviewingMarkdown && !controller.isShowingNotes,
-                    showsSource: controller.isShowingMarkdownSource,
+                    onSelect: controller.showNote,
+                    onDelete: { noteToDelete = $0 },
+                    onTogglePin: store.togglePin,
+                    onCancel: controller.closeNotes,
                     bodyFontSize: textPreferences.pointSize
                 )
-                .opacity(controller.isPreviewingMarkdown || controller.isShowingNotes ? 0 : 1)
-                .allowsHitTesting(!controller.isPreviewingMarkdown && !controller.isShowingNotes)
-                .accessibilityHidden(controller.isPreviewingMarkdown || controller.isShowingNotes)
-                .accessibilityLabel("Текст заметки")
-
-                if controller.isShowingNotes {
-                    NotesCollection(
-                        notes: store.notes,
-                        selectedNoteID: store.selectedNoteID,
-                        focusRequest: controller.focusRequest,
-                        onSelect: controller.showNote,
-                        onDelete: { noteToDelete = $0 },
-                        onTogglePin: store.togglePin,
-                        onCancel: controller.closeNotes
-                    )
-                    .accessibilityLabel("Заметки")
-                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
-                } else if controller.isPreviewingMarkdown {
-                    if store.selectedNote.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("Заметка пока пуста. Нажмите ⇧⌘M, чтобы начать писать.")
-                            .font(.system(size: textPreferences.pointSize))
-                            .foregroundStyle(secondaryInk)
-                            .padding(.top, 9)
-                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
-                    } else {
-                        MarkdownPreview(
-                            source: bodyBinding(for: store.selectedNoteID),
-                            noteID: store.selectedNoteID,
-                            focusRequest: controller.focusRequest,
-                            bodyFontSize: textPreferences.pointSize
-                        )
-                        .transition(.asymmetric(insertion: .opacity, removal: .identity))
-                    }
-                }
-            }
+                .accessibilityLabel("Заметки")
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .modifier(PanelContentMotion(isShowingNotes: controller.isShowingNotes,
-                                         isPreviewingMarkdown: controller.isPreviewingMarkdown))
 
             if let message = store.errorMessage {
                 ScrollView {
@@ -186,6 +161,49 @@ struct NotesPanelView: View {
         }
     }
 
+    private var documentContent: some View {
+        ZStack(alignment: .topLeading) {
+            if store.selectedNote.body.isEmpty && !controller.isPreviewingMarkdown {
+                Text("Записать мысль…")
+                    .font(.system(size: textPreferences.pointSize))
+                    .foregroundStyle(secondaryInk)
+                    .padding(.top, 9)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            LiveMarkdownEditor(
+                text: bodyBinding(for: store.selectedNoteID),
+                noteID: store.selectedNoteID,
+                focusRequest: controller.focusRequest,
+                isEditing: !controller.isPreviewingMarkdown && !controller.isShowingNotes,
+                isSuspendedForGesture: controller.isSwipingNotes || controller.isPullingPanel,
+                showsSource: controller.isShowingMarkdownSource,
+                bodyFontSize: textPreferences.pointSize
+            )
+            .opacity(controller.isPreviewingMarkdown ? 0 : 1)
+            .allowsHitTesting(!controller.isPreviewingMarkdown && !controller.isShowingNotes && !controller.isSwipingNotes)
+            .accessibilityHidden(controller.isPreviewingMarkdown || controller.isShowingNotes || controller.isSwipingNotes)
+            .accessibilityLabel("Текст заметки")
+
+            if controller.isPreviewingMarkdown {
+                if store.selectedNote.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("Заметка пока пуста. Нажмите ⇧⌘M, чтобы начать писать.")
+                        .font(.system(size: textPreferences.pointSize))
+                        .foregroundStyle(secondaryInk)
+                        .padding(.top, 9)
+                } else {
+                    MarkdownPreview(
+                        source: bodyBinding(for: store.selectedNoteID),
+                        noteID: store.selectedNoteID,
+                        focusRequest: controller.focusRequest,
+                        bodyFontSize: textPreferences.pointSize,
+                        isSuspendedForGesture: controller.isSwipingNotes || controller.isPullingPanel
+                    )
+                }
+            }
+        }
+    }
+
     private func bodyBinding(for noteID: UUID) -> Binding<String> {
         Binding(
             get: { store.notes.first(where: { $0.id == noteID })?.body ?? "" },
@@ -205,18 +223,6 @@ struct NotesPanelView: View {
         .help(title)
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct PanelContentMotion: ViewModifier {
-    let isShowingNotes: Bool
-    let isPreviewingMarkdown: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        content
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isShowingNotes)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isPreviewingMarkdown)
     }
 }
 
@@ -250,7 +256,7 @@ private struct QuietButtonAppearance: View {
                                   lineWidth: showsFocus ? 2 : 1)
             }
             .onHover { isHovered = $0 }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: isHovered)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.05), value: isHovered)
     }
 }
 
@@ -284,6 +290,7 @@ private struct LiveMarkdownEditor: NSViewRepresentable {
     let noteID: UUID
     let focusRequest: UUID
     let isEditing: Bool
+    let isSuspendedForGesture: Bool
     let showsSource: Bool
     let bodyFontSize: CGFloat
     @Environment(\.isEnabled) private var isEnabled
@@ -300,8 +307,8 @@ private struct LiveMarkdownEditor: NSViewRepresentable {
 
         let editor = MarkdownTextView()
         editor.bodyFontSize = bodyFontSize
-        editor.isEditable = isEditing && isEnabled
-        editor.isSelectable = isEditing && isEnabled
+        editor.isEditable = isEditing && isEnabled && !isSuspendedForGesture
+        editor.isSelectable = isEditing && isEnabled && !isSuspendedForGesture
         editor.showsSource = showsSource
         editor.onTextChange = { [weak coordinator = context.coordinator] value in
             coordinator?.parent.text = value
@@ -314,7 +321,8 @@ private struct LiveMarkdownEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let editor = scroll.documentView as? MarkdownTextView else { return }
         let coordinator = context.coordinator
-        let canEdit = isEditing && isEnabled
+        let resumesAfterGesture = coordinator.parent.isSuspendedForGesture && !isSuspendedForGesture
+        let canEdit = isEditing && isEnabled && !isSuspendedForGesture
         let becameEditable = canEdit && !coordinator.wasEditable
         coordinator.wasEditable = canEdit
         coordinator.parent = self
@@ -338,7 +346,7 @@ private struct LiveMarkdownEditor: NSViewRepresentable {
             editor.loadSource(text)
             editor.sizeToFit()
         }
-        if coordinator.focusRequest != focusRequest || becameEditable {
+        if coordinator.focusRequest != focusRequest || (becameEditable && !resumesAfterGesture) {
             coordinator.focusRequest = focusRequest
             if canEdit {
                 DispatchQueue.main.async {

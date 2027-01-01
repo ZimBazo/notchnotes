@@ -5,6 +5,9 @@ import SwiftUI
 struct CollapsedTab: NSViewRepresentable {
     let edge: ScreenEdge
     let action: () -> Void
+    var onBeginPull: (() -> Bool)? = nil
+    var onPull: ((CGFloat) -> Void)? = nil
+    var onEndPull: ((Bool, CGFloat) -> Void)? = nil
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -17,16 +20,23 @@ struct CollapsedTab: NSViewRepresentable {
         control.usesReducedMotion = reduceMotion
         control.isEnabled = isEnabled
         control.onOpen = action
+        control.pull.onBegin = onBeginPull
+        control.pull.onChange = onPull
+        control.pull.onEnd = onEndPull
     }
 }
 
 final class CollapsedTabControl: PanelControlButton {
-    var edge: ScreenEdge = .right
+    var edge: ScreenEdge = .right {
+        didSet { if edge != oldValue { updateGripPosition() } }
+    }
     var onOpen: (() -> Void)?
+    lazy var pull = PanelPullGesture(view: self)
     var usesReducedMotion = false {
         didSet { if usesReducedMotion != oldValue { updateGrip(animated: false) } }
     }
     private let grip = TabGripView()
+    private var gripHorizontalConstraint: NSLayoutConstraint?
     private var hoverTrackingArea: NSTrackingArea?
     private var isHovered = false
     private var wasPressed = false
@@ -36,8 +46,9 @@ final class CollapsedTabControl: PanelControlButton {
         setButtonType(.momentaryPushIn)
         target = self
         action = #selector(openPanel)
-        toolTip = "Открыть заметки (⌃⌥Пробел)"
+        toolTip = "Свайп влево или клик: открыть заметки (⌃⌥Пробел)"
         setAccessibilityLabel("Открыть заметки")
+        setAccessibilityHelp("Наведите указатель и смахните влево, нажмите или потяните язычок от края экрана.")
         setContentHuggingPriority(.defaultLow, for: .horizontal)
         setContentHuggingPriority(.defaultLow, for: .vertical)
         grip.translatesAutoresizingMaskIntoConstraints = false
@@ -47,10 +58,11 @@ final class CollapsedTabControl: PanelControlButton {
         NSLayoutConstraint.activate([
             grip.widthAnchor.constraint(equalToConstant: 2),
             grip.heightAnchor.constraint(equalToConstant: 22),
-            grip.centerXAnchor.constraint(equalTo: centerXAnchor),
             grip.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
+        updateGripPosition()
         updateGrip(animated: false)
+        _ = pull
     }
 
     required init?(coder: NSCoder) { nil }
@@ -136,11 +148,20 @@ final class CollapsedTabControl: PanelControlButton {
         ring.stroke()
     }
 
+    private func updateGripPosition() {
+        gripHorizontalConstraint?.isActive = false
+        // Keep the grip eight points inside the moving edge, including during a pull.
+        gripHorizontalConstraint = edge == .right
+            ? grip.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7)
+            : grip.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7)
+        gripHorizontalConstraint?.isActive = true
+    }
+
     private func updateGrip(animated: Bool) {
         let alpha = !isEnabled ? 0.40 : cell?.isHighlighted == true ? 1 : isHovered ? 0.94 : 0.58
         if animated && !usesReducedMotion {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.10
+                context.duration = 0.05
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 grip.animator().alphaValue = alpha
             }

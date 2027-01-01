@@ -6,6 +6,55 @@ import XCTest
 
 @MainActor
 final class PanelLifecycleTests: XCTestCase {
+    func testPanelTransitionsFinishPromptlyWithoutAnInitialStallOnBothEdges() throws {
+        let fixture = try makeFixture(shouldReduceMotion: { false })
+        defer { fixture.cleanUp() }
+        let controller = fixture.controller
+        let window = try XCTUnwrap(controller.window)
+
+        for edge in ScreenEdge.allCases {
+            controller.setEdge(edge)
+            pump(window, for: 0.03)
+            let collapsed = window.frame
+            for expanding in [true, false] {
+                let initial = window.frame
+                let started = ProcessInfo.processInfo.systemUptime
+                var firstMovement: TimeInterval?
+                if expanding { controller.expand() } else { controller.collapse() }
+                let deadline = started + 0.8
+                while controller.isTransitioning && ProcessInfo.processInfo.systemUptime < deadline {
+                    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.002))
+                    let frame = window.frame
+                    if firstMovement == nil, abs(frame.width - initial.width) > 0.5 {
+                        firstMovement = ProcessInfo.processInfo.systemUptime - started
+                    }
+                    if edge == .right {
+                        XCTAssertEqual(frame.maxX, fixture.screen.frame.maxX, accuracy: 0.5)
+                    } else {
+                        XCTAssertEqual(frame.minX, fixture.screen.frame.minX, accuracy: 0.5)
+                    }
+                }
+                let elapsed = ProcessInfo.processInfo.systemUptime - started
+                print(String(format: "Panel timing %@ %@: complete %.1f ms, first movement %.1f ms",
+                             edge.rawValue, expanding ? "open" : "close", elapsed * 1_000,
+                             (firstMovement ?? elapsed) * 1_000))
+                XCTAssertFalse(controller.isTransitioning)
+                XCTAssertNotNil(firstMovement, "The window must visibly move before completing")
+                if let firstMovement {
+                    XCTAssertLessThanOrEqual(firstMovement, 0.050, "The first frame must not wait for a delayed start")
+                }
+                XCTAssertLessThanOrEqual(elapsed, expanding ? 0.160 : 0.140,
+                                         "The \(expanding ? "opening" : "closing") transition must complete promptly on \(edge)")
+                if expanding {
+                    assertSize(window.frame.size, equals: controller.contentSize)
+                } else {
+                    XCTAssertTrue(approximatelyEqual(window.frame, collapsed))
+                }
+                XCTAssertFalse(window.isVisible)
+            }
+        }
+    }
+
     func testAttachedSheetBlocksPanelCommandsAndDirectStateChanges() throws {
         let fixture = try makeFixture(shouldReduceMotion: { true })
         defer { fixture.cleanUp() }
@@ -62,6 +111,8 @@ final class PanelLifecycleTests: XCTestCase {
         controller.setEdge(.left)
         controller.adjustSize(by: 32)
         controller.resetSize()
+        controller.navigateBack()
+        XCTAssertFalse(controller.beginPanelPull())
         XCTAssertTrue(controller.isExpanded)
         XCTAssertTrue(controller.isShowingNotes)
         XCTAssertFalse(controller.isPinned)
@@ -304,12 +355,13 @@ final class PanelLifecycleTests: XCTestCase {
         }
     }
 
-    func testOpeningAcceptsTypingBeforeContentRevealAndGripReturnsOnlyAtCollapsedFrame() throws {
+    func testOpeningKeepsTextImmediatelyReadableAndEditableUntilTheCollapsedFrame() throws {
         let fixture = try makeFixture(shouldReduceMotion: { false })
         defer { fixture.cleanUp() }
         let controller = fixture.controller
         let window = try XCTUnwrap(controller.window)
         let overlay = try resizeView(in: window)
+        pump(window, for: 0.04)
         XCTAssertTrue(controller.showsCollapsedTab)
         controller.expand()
         XCTAssertTrue(controller.isTransitioning)
@@ -323,7 +375,13 @@ final class PanelLifecycleTests: XCTestCase {
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
         editor.insertText("!", replacementRange: editor.selectedRange())
         XCTAssertTrue(fixture.store.selectedNote.body.hasSuffix("!"))
-        XCTAssertLessThan(controller.contentOpacity, 1)
+        XCTAssertGreaterThan(window.frame.width, 16, "The early frame must have started revealing the surface")
+        XCTAssertLessThan(window.frame.width, controller.contentSize.width)
+        let visibleEditor = try XCTUnwrap(descendants(of: try XCTUnwrap(window.contentView))
+            .compactMap { $0 as? MarkdownTextView }.first)
+        XCTAssertGreaterThanOrEqual(visibleEditor.convert(.zero, to: window.contentView).x, 0,
+                                    "Opening must reveal the start of the text instead of a clipped middle fragment")
+        XCTAssertEqual(controller.contentOpacity, 1, "Visible text must not wait behind a delayed opacity ramp")
         waitUntil(in: window) { overlay.isEnabled }
         XCTAssertEqual(controller.contentOpacity, 1)
         XCTAssertFalse(controller.isTransitioning)
@@ -331,9 +389,10 @@ final class PanelLifecycleTests: XCTestCase {
         controller.collapse()
         XCTAssertTrue(controller.isTransitioning)
         XCTAssertFalse(controller.showsCollapsedTab)
-        pump(window, for: 0.10)
-        XCTAssertGreaterThan(controller.contentOpacity, 0)
-        XCTAssertLessThan(controller.contentOpacity, 1)
+        pump(window, for: 0.03)
+        XCTAssertGreaterThan(window.frame.width, 16)
+        XCTAssertLessThan(window.frame.width, controller.contentSize.width)
+        XCTAssertEqual(controller.contentOpacity, 1, "Text stays readable while the surface retracts")
         XCTAssertFalse(controller.showsCollapsedTab)
         waitUntil(in: window) { controller.showsCollapsedTab }
         let collapsed = PanelGeometry.collapsedFrame(screenFrame: fixture.screen.frame,
