@@ -22,11 +22,11 @@ struct NotesPanelView: View {
     }
 
     var body: some View {
-        EdgeSurface(edge: controller.edge, isDetached: controller.isLargeWindow)
+        EdgeSurface(edge: controller.edge)
             .fill(.black)
             .overlay {
                 if contrast == .increased {
-                    EdgeSurface(edge: controller.edge, isDetached: controller.isLargeWindow)
+                    EdgeSurface(edge: controller.edge)
                         .stroke(Color(white: 0.72), lineWidth: 1)
                         .allowsHitTesting(false)
                 }
@@ -35,14 +35,14 @@ struct NotesPanelView: View {
             // revealing the middle of a full-size editor centered behind a small window.
             .overlay(alignment: .topLeading) {
                 editorPanel
-                    .frame(maxWidth: controller.isLargeWindow ? 900 : .infinity)
-                    .padding(.horizontal, controller.isLargeWindow ? 32 : 28)
+                    .frame(maxWidth: controller.isEnlarged ? 900 : .infinity)
+                    .padding(.horizontal, controller.isEnlarged ? 32 : 28)
                     .padding(.vertical, 22)
                     .frame(width: controller.contentSize.width, height: controller.contentSize.height)
                     .opacity(controller.contentOpacity)
-                    .disabled(!controller.isExpanded || controller.isPullingPanel)
-                    .allowsHitTesting(controller.isExpanded && !controller.isPullingPanel)
-                    .accessibilityHidden(!controller.isExpanded || controller.isPullingPanel)
+                    .disabled(!controller.isExpanded || controller.isPullingPanel || controller.isChangingPanelSize)
+                    .allowsHitTesting(controller.isExpanded && !controller.isPullingPanel && !controller.isChangingPanelSize)
+                    .accessibilityHidden(!controller.isExpanded || controller.isPullingPanel || controller.isChangingPanelSize)
             }
             .overlay {
                 if controller.showsCollapsedTab {
@@ -53,16 +53,16 @@ struct NotesPanelView: View {
                 }
             }
             .overlay(alignment: controller.edge == .right ? .leading : .trailing) {
-                if !controller.isLargeWindow && (controller.isExpanded || controller.isTransitioning) && !controller.showsCollapsedTab {
+                if (controller.isExpanded || controller.isTransitioning) && !controller.showsCollapsedTab {
                     PanelPullHandle(onCollapse: controller.collapse,
                                     onBegin: controller.beginPanelPull,
                                     onChange: controller.updatePanelPull,
                                     onEnd: { controller.endPanelPull($0, velocity: $1) })
                         .frame(width: 16, height: 64)
-                        .disabled(!controller.isExpanded && !controller.isTransitioning)
+                        .disabled((!controller.isExpanded && !controller.isTransitioning) || controller.isChangingPanelSize)
                 }
             }
-        .clipShape(EdgeSurface(edge: controller.edge, isDetached: controller.isLargeWindow))
+        .clipShape(EdgeSurface(edge: controller.edge))
         .foregroundStyle(ink)
         .preferredColorScheme(.dark)
         .confirmationDialog("Удалить заметку?", isPresented: Binding(
@@ -102,19 +102,19 @@ struct NotesPanelView: View {
                 .accessibilityValue(controller.isPreviewingMarkdown ? "Просмотр" : "Редактирование")
             }
 
-            if controller.isLargeWindow {
-                actionButton("Вернуть к краю экрана (⌃⌘F)", symbol: "arrow.down.right.and.arrow.up.left") {
-                    controller.setLargeWindow(false)
+            if controller.isEnlarged {
+                actionButton("Обычный размер панели (⌃⌘F)", symbol: "arrow.down.right.and.arrow.up.left") {
+                    controller.setEnlargedPanel(false)
                 }
-                .disabled(!controller.canToggleLargeWindow)
-            } else {
-                actionButton(controller.isPinned ? "Открепить панель" : "Закрепить панель",
-                             symbol: controller.isPinned ? "pin.fill" : "pin",
-                             isSelected: controller.isPinned) {
-                    controller.isPinned.toggle()
-                }
-                .accessibilityValue(controller.isPinned ? "Закреплена" : "Не закреплена")
+                .disabled(!controller.canToggleEnlargedPanel)
             }
+
+            actionButton(controller.isPinned ? "Открепить панель" : "Закрепить панель",
+                         symbol: controller.isPinned ? "pin.fill" : "pin",
+                         isSelected: controller.isPinned) {
+                controller.isPinned.toggle()
+            }
+            .accessibilityValue(controller.isPinned ? "Закреплена" : "Не закреплена")
 
             if toolbarPreferences.showsCollapseButton {
                 actionButton("Скрыть заметки", symbol: controller.edge == .right ? "chevron.right" : "chevron.left") {
@@ -184,7 +184,7 @@ struct NotesPanelView: View {
                 noteID: store.selectedNoteID,
                 focusRequest: controller.focusRequest,
                 isEditing: !controller.isPreviewingMarkdown && !controller.isShowingNotes,
-                isSuspendedForGesture: controller.isSwipingNotes || controller.isPullingPanel,
+                isSuspendedForGesture: controller.isSwipingNotes || controller.isPullingPanel || controller.isChangingPanelSize,
                 showsSource: controller.isShowingMarkdownSource,
                 bodyFontSize: textPreferences.pointSize
             )
@@ -205,7 +205,7 @@ struct NotesPanelView: View {
                         noteID: store.selectedNoteID,
                         focusRequest: controller.focusRequest,
                         bodyFontSize: textPreferences.pointSize,
-                        isSuspendedForGesture: controller.isSwipingNotes || controller.isPullingPanel
+                        isSuspendedForGesture: controller.isSwipingNotes || controller.isPullingPanel || controller.isChangingPanelSize
                     )
                 }
             }
@@ -270,10 +270,8 @@ private struct QuietButtonAppearance: View {
 
 struct EdgeSurface: Shape {
     let edge: ScreenEdge
-    var isDetached = false
 
     func path(in rect: CGRect) -> Path {
-        if isDetached { return Path(rect) }
         let width = rect.width
         let height = rect.height
         let radius = min(28, width * 0.8, height * 0.22)

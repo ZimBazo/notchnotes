@@ -22,7 +22,7 @@ final class PanelSizeMenu: NSMenu, NSMenuItemValidation {
     required init(coder: NSCoder) { fatalError("Use init(controller:title:)") }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        controller.window != nil && controller.window?.attachedSheet == nil && !controller.isLargeWindow
+        controller.window != nil && controller.window?.attachedSheet == nil && !controller.isChangingPanelSize
     }
 
     @objc private func increaseSize() { controller.adjustSize(by: 32) }

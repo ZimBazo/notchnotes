@@ -74,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             viewMenu.addItem(panelCommands.item(command))
         }
         viewMenu.addItem(.separator())
-        viewMenu.addItem(panelCommands.item(.toggleLargeWindow))
+        viewMenu.addItem(panelCommands.item(.toggleEnlargedPanel))
         viewMenu.addItem(.separator())
         let edgeItem = NSMenuItem(title: "Край экрана", action: nil, keyEquivalent: "")
         edgeItem.submenu = panelCommands.edgeMenu()
@@ -106,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         textSizeItem.submenu = panelCommands.textSizeMenu()
         menu.addItem(textSizeItem)
         menu.addItem(.separator())
-        menu.addItem(panelCommands.item(.toggleLargeWindow))
+        menu.addItem(panelCommands.item(.toggleEnlargedPanel))
         menu.addItem(.separator())
         let settings = menu.addItem(withTitle: "Настройки…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self

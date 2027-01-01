@@ -5,9 +5,9 @@ import XCTest
 @testable import NotchNotes
 
 @MainActor
-final class PanelLargeWindowTests: XCTestCase {
+final class PanelEnlargementTests: XCTestCase {
     func testCompletedPinchesOpenAndReturnWithoutChangingTextSize() throws {
-        let fixture = try LargeWindowFixture()
+        let fixture = try EnlargementFixture()
         defer { fixture.cleanUp() }
         let controller = fixture.controller
         let compactFrame = fixture.window.frame
@@ -15,20 +15,20 @@ final class PanelLargeWindowTests: XCTestCase {
 
         fixture.sendPinch(phase: .began, amount: 0.10)
         fixture.sendPinch(phase: .changed, amount: 0.06)
-        XCTAssertFalse(controller.isLargeWindow, "Crossing the threshold must wait for the completed gesture")
+        XCTAssertFalse(controller.isEnlarged, "Crossing the threshold must wait for the completed gesture")
         fixture.sendPinch(phase: .ended, amount: 0)
         fixture.pump()
-        XCTAssertTrue(controller.isLargeWindow)
-        XCTAssertFalse(controller.isChangingWindowMode)
+        XCTAssertTrue(controller.isEnlarged)
+        XCTAssertFalse(controller.isChangingPanelSize)
         XCTAssertEqual(fixture.recorder.transitions, 1)
         XCTAssertFalse(fixture.window.styleMask.contains(.fullScreen))
 
         fixture.sendPinch(phase: .began, amount: -0.08)
         fixture.sendPinch(phase: .changed, amount: -0.08)
-        XCTAssertTrue(controller.isLargeWindow)
+        XCTAssertTrue(controller.isEnlarged)
         fixture.sendPinch(phase: .ended, amount: 0)
         fixture.pump()
-        XCTAssertFalse(controller.isLargeWindow)
+        XCTAssertFalse(controller.isEnlarged)
         XCTAssertTrue(controller.isExpanded)
         XCTAssertEqual(fixture.window.frame, compactFrame)
         XCTAssertEqual(controller.textPreferences.pointSize, pointSize)
@@ -37,7 +37,7 @@ final class PanelLargeWindowTests: XCTestCase {
     }
 
     func testCancelledSmallWrongDirectionAndInvalidPinchesKeepCompactMode() throws {
-        let fixture = try LargeWindowFixture()
+        let fixture = try EnlargementFixture()
         defer { fixture.cleanUp() }
         let controller = fixture.controller
         let pointSize = controller.textPreferences.pointSize
@@ -59,18 +59,99 @@ final class PanelLargeWindowTests: XCTestCase {
         fixture.sendPinch(phase: .changed, amount: 0.30)
         fixture.sendPinch(phase: .ended, amount: 0)
 
-        XCTAssertFalse(controller.isLargeWindow)
+        XCTAssertFalse(controller.isEnlarged)
         XCTAssertEqual(fixture.window.frame, compactFrame)
         XCTAssertEqual(fixture.recorder.transitions, 0)
         XCTAssertEqual(controller.textPreferences.pointSize, pointSize)
         fixture.sendPinch(phase: .began, amount: 0.15)
         fixture.sendPinch(phase: .ended, amount: 0)
-        XCTAssertTrue(controller.isLargeWindow, "A rejected sequence must release ownership for the next pinch")
+        XCTAssertTrue(controller.isEnlarged, "A rejected sequence must release ownership for the next pinch")
         XCTAssertEqual(controller.textPreferences.pointSize, pointSize)
     }
 
+    func testCancelledSmallAndWrongDirectionPinchesKeepTheEnlargedSize() throws {
+        let fixture = try EnlargementFixture()
+        defer { fixture.cleanUp() }
+        let controller = fixture.controller
+        controller.setEnlargedPanel(true)
+        let enlargedFrame = fixture.window.frame
+        fixture.sendPinch(phase: .began, amount: -0.30)
+        fixture.sendPinch(phase: .cancelled, amount: 0)
+        fixture.sendPinch(phase: .began, amount: -0.149)
+        fixture.sendPinch(phase: .ended, amount: 0)
+        fixture.sendPinch(phase: .began, amount: 0.30)
+        fixture.sendPinch(phase: .ended, amount: 0)
+        XCTAssertTrue(controller.isEnlarged)
+        XCTAssertEqual(fixture.window.frame, enlargedFrame)
+        XCTAssertEqual(fixture.recorder.transitions, 1)
+        fixture.sendPinch(phase: .began, amount: -0.15)
+        fixture.sendPinch(phase: .ended, amount: 0)
+        XCTAssertFalse(controller.isEnlarged)
+        XCTAssertEqual(fixture.recorder.transitions, 2)
+    }
+
+    func testEnlargedPanelSwipesNavigateCancelAndCollapseOnBothEdges() throws {
+        for edge in ScreenEdge.allCases {
+            let fixture = try EnlargementFixture(edge: edge)
+            defer { fixture.cleanUp() }
+            let controller = fixture.controller
+            controller.adjustSize(by: 30)
+            let compactFrame = fixture.window.frame
+            controller.setEnlargedPanel(true)
+            fixture.pump()
+            let enlargedFrame = fixture.window.frame
+            let selectedID = fixture.store.selectedNoteID
+
+            fixture.beginSwipe(x: 20)
+            XCTAssertTrue(controller.isSwipingToNotes)
+            fixture.swipes.deliver(amount: 0.5, phase: .changed)
+            fixture.sendPinch(phase: .began, amount: -0.30)
+            fixture.sendPinch(phase: .ended, amount: 0)
+            XCTAssertTrue(controller.isEnlarged, "An active swipe must retain ownership over a pinch")
+            fixture.swipes.deliver(amount: 1, complete: true)
+            fixture.pump()
+            XCTAssertTrue(controller.isShowingNotes)
+            XCTAssertTrue(controller.isEnlarged)
+
+            fixture.beginSwipe(x: -20)
+            XCTAssertTrue(controller.isSwipingFromNotes)
+            fixture.swipes.deliver(amount: -1, complete: true)
+            fixture.pump()
+            XCTAssertFalse(controller.isShowingNotes)
+            XCTAssertTrue(controller.isEnlarged)
+            XCTAssertEqual(fixture.window.frame, enlargedFrame)
+            XCTAssertEqual(fixture.store.selectedNoteID, selectedID)
+
+            fixture.beginSwipe(x: 20)
+            fixture.swipes.deliver(amount: 1, complete: true)
+            fixture.pump()
+            fixture.beginSwipe(x: 20)
+            XCTAssertTrue(controller.isPullingPanel)
+            fixture.swipes.deliver(amount: 0.4, phase: .changed)
+            XCTAssertLessThan(fixture.window.frame.width, enlargedFrame.width)
+            XCTAssertEqual(edge == .right ? fixture.window.frame.maxX : fixture.window.frame.minX,
+                           edge == .right ? enlargedFrame.maxX : enlargedFrame.minX)
+            fixture.swipes.deliver(amount: 0, phase: .cancelled, complete: true)
+            fixture.pump()
+            XCTAssertTrue(controller.isEnlarged)
+            XCTAssertTrue(controller.isExpanded)
+            XCTAssertTrue(controller.isShowingNotes)
+            XCTAssertEqual(fixture.window.frame, enlargedFrame)
+
+            fixture.beginSwipe(x: 20)
+            fixture.swipes.deliver(amount: 1, complete: true)
+            fixture.pump()
+            XCTAssertFalse(controller.isExpanded)
+            XCTAssertFalse(controller.isEnlarged)
+            XCTAssertTrue(controller.showsCollapsedTab)
+            controller.expand()
+            fixture.pump()
+            XCTAssertEqual(fixture.window.frame, compactFrame)
+        }
+    }
+
     func testPinchOverTheCollectionPreservesItsNavigationState() throws {
-        let fixture = try LargeWindowFixture()
+        let fixture = try EnlargementFixture()
         defer { fixture.cleanUp() }
         let controller = fixture.controller
         controller.toggleNotes()
@@ -82,19 +163,19 @@ final class PanelLargeWindowTests: XCTestCase {
         fixture.sendPinch(phase: .began, amount: 0.20, location: point)
         fixture.sendPinch(phase: .ended, amount: 0, location: point)
         fixture.pump()
-        XCTAssertTrue(controller.isLargeWindow)
+        XCTAssertTrue(controller.isEnlarged)
         XCTAssertTrue(controller.isShowingNotes)
-        controller.setLargeWindow(false)
+        controller.setEnlargedPanel(false)
         fixture.pump()
-        XCTAssertFalse(controller.isLargeWindow)
+        XCTAssertFalse(controller.isEnlarged)
         XCTAssertTrue(controller.isShowingNotes)
         XCTAssertTrue(controller.isExpanded)
         XCTAssertEqual(fixture.store.selectedNoteID, selectedID)
     }
 
-    func testLargeWindowHasNativeControlsAndRestoresTheSameCompactPanelOnBothEdges() throws {
+    func testEnlargementKeepsTheSameEdgeSurfaceAndRestoresCompactGeometryOnBothEdges() throws {
         for edge in ScreenEdge.allCases {
-            let fixture = try LargeWindowFixture(edge: edge)
+            let fixture = try EnlargementFixture(edge: edge)
             defer { fixture.cleanUp() }
             let controller = fixture.controller
             let window = fixture.window
@@ -106,47 +187,35 @@ final class PanelLargeWindowTests: XCTestCase {
             let compactLevel = window.level
             controller.isPinned = true
 
-            controller.setLargeWindow(true)
+            controller.setEnlargedPanel(true)
             fixture.pump()
-            XCTAssertTrue(controller.isLargeWindow)
-            XCTAssertTrue(controller.canToggleLargeWindow)
-            XCTAssertFalse(controller.isChangingWindowMode)
-            XCTAssertTrue(window.styleMask.contains([.titled, .closable, .miniaturizable, .resizable]))
-            XCTAssertFalse(window.styleMask.contains(.fullScreen))
-            XCTAssertFalse(window.styleMask.contains(.fullSizeContentView))
-            XCTAssertTrue(window.collectionBehavior.contains(.managed))
-            XCTAssertTrue(window.collectionBehavior.contains(.fullScreenNone))
-            XCTAssertFalse(window.collectionBehavior.contains(.fullScreenPrimary))
-            XCTAssertFalse(window.collectionBehavior.contains(.canJoinAllSpaces))
-            XCTAssertEqual(window.level, .normal)
-            XCTAssertTrue(window.hasShadow)
-            XCTAssertTrue(window.isMovable)
-            XCTAssertEqual(window.titleVisibility, .hidden)
-            XCTAssertTrue(window.titlebarAppearsTransparent)
-            XCTAssertNotNil(window.standardWindowButton(.closeButton))
-            XCTAssertNotNil(window.standardWindowButton(.miniaturizeButton))
-            XCTAssertNotNil(window.standardWindowButton(.zoomButton))
-            let visible = fixture.screen.visibleFrame
-            XCTAssertTrue(visible.contains(window.frame))
-            XCTAssertEqual(window.frame.midX, visible.midX, accuracy: 1)
-            XCTAssertEqual(window.frame.midY, visible.midY, accuracy: 1)
-            XCTAssertLessThan(window.frame.width, visible.width)
-            XCTAssertLessThan(window.frame.height, visible.height)
-            XCTAssertEqual(controller.contentSize, try XCTUnwrap(window.contentView).bounds.size)
-            XCTAssertLessThan(controller.contentSize.height, window.frame.height,
-                              "The native titlebar must remain outside the writing surface")
-            XCTAssertEqual(fixture.recorder.transitions, 1)
-
-            controller.setLargeWindow(false)
-            fixture.pump()
-            XCTAssertFalse(controller.isLargeWindow)
+            XCTAssertTrue(controller.isEnlarged)
+            XCTAssertTrue(controller.canToggleEnlargedPanel)
+            XCTAssertFalse(controller.isChangingPanelSize)
+            XCTAssertTrue(controller.window === window)
             XCTAssertEqual(window.styleMask, compactStyle)
             XCTAssertEqual(window.collectionBehavior, compactBehavior)
             XCTAssertEqual(window.level, compactLevel)
-            XCTAssertEqual(window.frame, compactFrame)
-            XCTAssertEqual(controller.contentSize, compactFrame.size)
             XCTAssertFalse(window.hasShadow)
             XCTAssertFalse(window.isMovable)
+            XCTAssertEqual(window.frame, PanelGeometry.enlargedPanelFrame(
+                screenFrame: fixture.screen.frame, visibleFrame: fixture.screen.visibleFrame,
+                edge: edge, compactSize: compactFrame.size, centerY: compactFrame.midY))
+            XCTAssertGreaterThanOrEqual(window.frame.width, compactFrame.width)
+            XCTAssertGreaterThanOrEqual(window.frame.height, compactFrame.height)
+            XCTAssertEqual(edge == .right ? window.frame.maxX : window.frame.minX,
+                           edge == .right ? fixture.screen.frame.maxX : fixture.screen.frame.minX)
+            XCTAssertEqual(controller.contentSize, try XCTUnwrap(window.contentView).bounds.size)
+            XCTAssertEqual(controller.contentSize, window.frame.size)
+            let overlay = try XCTUnwrap(fixture.descendants.compactMap { $0 as? PanelResizeView }.first)
+            XCTAssertTrue(overlay.isEnabled)
+            XCTAssertEqual(fixture.recorder.transitions, 1)
+
+            controller.setEnlargedPanel(false)
+            fixture.pump()
+            XCTAssertFalse(controller.isEnlarged)
+            XCTAssertEqual(window.frame, compactFrame)
+            XCTAssertEqual(controller.contentSize, compactFrame.size)
             XCTAssertEqual(controller.edge, edge)
             XCTAssertTrue(controller.isExpanded)
             XCTAssertTrue(controller.isPinned)
@@ -154,101 +223,120 @@ final class PanelLargeWindowTests: XCTestCase {
         }
     }
 
-    func testMovingAndResizingTheLargeWindowDoesNotChangeCompactPreferences() throws {
-        let fixture = try LargeWindowFixture(edge: .left)
+    func testResizingTheEnlargedPanelKeepsCompactPreferencesAndEdgeControlsAvailable() throws {
+        let fixture = try EnlargementFixture(edge: .left)
         defer { fixture.cleanUp() }
         let controller = fixture.controller
         controller.adjustSize(by: 40)
         let compactFrame = fixture.window.frame
         let preferredWidth = fixture.defaults.double(forKey: "panel.expandedWidth")
         let preferredHeight = fixture.defaults.double(forKey: "panel.expandedHeight")
-        controller.setLargeWindow(true)
+        controller.setEnlargedPanel(true)
         fixture.pump()
-        try assertCompactCommandsAreBlocked(fixture)
-
-        let start = fixture.window.frame
-        let resized = NSRect(x: start.minX + 20, y: start.minY + 10,
-                             width: start.width - 30, height: start.height - 20)
-        fixture.window.setFrame(resized, display: true)
-        controller.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: fixture.window))
+        let enlargedFrame = fixture.window.frame
+        controller.adjustSize(by: -40)
         fixture.pump()
-        XCTAssertEqual(controller.contentSize, try XCTUnwrap(fixture.window.contentView).bounds.size)
+        XCTAssertLessThan(fixture.window.frame.width, enlargedFrame.width)
         XCTAssertEqual(fixture.defaults.double(forKey: "panel.expandedWidth"), preferredWidth)
         XCTAssertEqual(fixture.defaults.double(forKey: "panel.expandedHeight"), preferredHeight)
-        controller.setLargeWindow(false)
+
+        let overlay = try XCTUnwrap(fixture.descendants.compactMap { $0 as? PanelResizeView }.first)
+        XCTAssertTrue(overlay.isEnabled)
+        XCTAssertTrue(try XCTUnwrap(overlay.onBegin)())
+        try XCTUnwrap(overlay.onResize)(NSPoint(x: -30, y: 0), .width)
+        overlay.onEnd?()
         fixture.pump()
-        XCTAssertEqual(fixture.window.frame, compactFrame)
-        XCTAssertEqual(controller.edge, .left)
+        XCTAssertEqual(fixture.defaults.double(forKey: "panel.expandedWidth"), preferredWidth)
+        XCTAssertEqual(fixture.defaults.double(forKey: "panel.expandedHeight"), preferredHeight)
+        controller.setEdge(.right)
+        fixture.pump()
+        XCTAssertEqual(controller.edge, .right)
+        XCTAssertEqual(fixture.window.frame.maxX, fixture.screen.frame.maxX)
+        XCTAssertTrue(controller.beginPanelPull())
+        controller.endPanelPull(true)
+        fixture.pump()
+        XCTAssertTrue(controller.isEnlarged)
+
+        controller.setEnlargedPanel(false)
+        fixture.pump()
+        XCTAssertEqual(fixture.window.frame.size, compactFrame.size)
+        XCTAssertEqual(fixture.window.frame.midY, compactFrame.midY)
         XCTAssertEqual(fixture.defaults.double(forKey: "panel.expandedWidth"), preferredWidth)
         XCTAssertEqual(fixture.defaults.double(forKey: "panel.expandedHeight"), preferredHeight)
     }
 
     func testRejectedCollapseDuringContextMenuDoesNotAffectLaterReturn() throws {
-        let fixture = try LargeWindowFixture()
+        let fixture = try EnlargementFixture()
         defer { fixture.cleanUp() }
         let controller = fixture.controller
         controller.toggleNotes()
         fixture.pump()
-        controller.setLargeWindow(true)
+        controller.setEnlargedPanel(true)
         fixture.pump()
         let collection = try XCTUnwrap(fixture.descendants.compactMap { $0 as? NotesCollectionView }.first)
         let menu = NSMenu()
         collection.menuWillOpen(menu)
-        XCTAssertFalse(controller.canToggleLargeWindow)
+        XCTAssertFalse(controller.canToggleEnlargedPanel)
         controller.collapse()
-        XCTAssertTrue(controller.isLargeWindow)
+        XCTAssertTrue(controller.isEnlarged)
         XCTAssertTrue(controller.isExpanded)
         collection.menuDidClose(menu)
 
-        controller.setLargeWindow(false)
+        controller.setEnlargedPanel(false)
         fixture.pump()
-        XCTAssertFalse(controller.isLargeWindow)
+        XCTAssertFalse(controller.isEnlarged)
         XCTAssertTrue(controller.isExpanded, "A rejected collapse must not hide the panel after a later return")
         XCTAssertTrue(controller.isShowingNotes)
     }
 
-    func testNativeCloseReturnsToTheEdgeAndHidesWithoutDestroyingThePanel() throws {
-        let fixture = try LargeWindowFixture()
+    func testCollapsingAnEnlargedPanelReopensAtTheSavedCompactSize() throws {
+        let fixture = try EnlargementFixture()
         defer { fixture.cleanUp() }
         let controller = fixture.controller
-        controller.setLargeWindow(true)
+        controller.adjustSize(by: 40)
+        let compactFrame = fixture.window.frame
+        controller.setEnlargedPanel(true)
         fixture.pump()
-        let closeButton = try XCTUnwrap(fixture.window.standardWindowButton(.closeButton))
-        XCTAssertTrue(closeButton.isEnabled)
-        closeButton.performClick(nil)
+        controller.adjustSize(by: -20)
+        controller.collapse()
         fixture.pump()
-        XCTAssertFalse(controller.isLargeWindow)
+        XCTAssertFalse(controller.isEnlarged)
         XCTAssertFalse(controller.isExpanded)
         XCTAssertTrue(controller.showsCollapsedTab)
         XCTAssertTrue(controller.window === fixture.window)
         controller.expand()
         fixture.pump()
         XCTAssertTrue(controller.isExpanded)
-        XCTAssertTrue(controller.canToggleLargeWindow)
+        XCTAssertTrue(controller.canToggleEnlargedPanel)
+        XCTAssertEqual(fixture.window.frame, compactFrame)
     }
 
-    func testNativeZoomButtonReturnsToTheEdgeWithoutEnteringFullScreen() throws {
-        let fixture = try LargeWindowFixture()
+    func testResetWhileEnlargedRestoresTheStandardPanelSize() throws {
+        let fixture = try EnlargementFixture()
         defer { fixture.cleanUp() }
         let controller = fixture.controller
-        controller.setLargeWindow(true)
+        controller.adjustSize(by: 40)
+        controller.setEnlargedPanel(true)
+        controller.resetSize()
         fixture.pump()
-        let zoomButton = try XCTUnwrap(fixture.window.standardWindowButton(.zoomButton))
-        XCTAssertTrue(zoomButton.isEnabled)
-        zoomButton.performClick(nil)
-        fixture.pump()
-        XCTAssertFalse(controller.isLargeWindow)
+        XCTAssertFalse(controller.isEnlarged)
         XCTAssertTrue(controller.isExpanded)
-        XCTAssertFalse(fixture.window.styleMask.contains(.fullScreen))
+        var expectedFrame = PanelGeometry.expandedFrame(
+            screenFrame: fixture.screen.frame, visibleFrame: fixture.screen.visibleFrame,
+            edge: controller.edge, size: PanelGeometry.defaultSize)
+        expectedFrame.origin.y.round(.down)
+        XCTAssertEqual(fixture.window.frame, expectedFrame)
+        XCTAssertNil(fixture.defaults.object(forKey: "panel.expandedWidth"))
+        XCTAssertNil(fixture.defaults.object(forKey: "panel.expandedHeight"))
     }
 
-    func testMenuCommandTogglesWindowAndDisablesCompactControls() throws {
-        let fixture = try LargeWindowFixture()
+    func testMenuCommandTogglesEnlargementAndKeepsPanelControlsAvailable() throws {
+        let fixture = try EnlargementFixture()
         defer { fixture.cleanUp() }
         let controller = fixture.controller
         let commands = PanelCommands(controller: controller, textPreferences: controller.textPreferences)
         let menu = NSMenu()
-        let toggle = commands.item(.toggleLargeWindow)
+        let toggle = commands.item(.toggleEnlargedPanel)
         let left = commands.item(.leftEdge)
         let right = commands.item(.rightEdge)
         let pin = commands.item(.togglePin)
@@ -262,15 +350,16 @@ final class PanelLargeWindowTests: XCTestCase {
 
         menu.performActionForItem(at: 0)
         fixture.pump()
-        XCTAssertTrue(controller.isLargeWindow)
+        XCTAssertTrue(controller.isEnlarged)
         XCTAssertTrue(commands.validateMenuItem(toggle))
-        XCTAssertFalse(commands.validateMenuItem(left))
-        XCTAssertFalse(commands.validateMenuItem(right))
-        XCTAssertFalse(commands.validateMenuItem(pin))
-        XCTAssertFalse(sizeMenu.validateMenuItem(sizeItem))
+        XCTAssertEqual(toggle.title, "Обычный размер панели")
+        XCTAssertTrue(commands.validateMenuItem(left))
+        XCTAssertTrue(commands.validateMenuItem(right))
+        XCTAssertTrue(commands.validateMenuItem(pin))
+        XCTAssertTrue(sizeMenu.validateMenuItem(sizeItem))
         menu.performActionForItem(at: 0)
         fixture.pump()
-        XCTAssertFalse(controller.isLargeWindow)
+        XCTAssertFalse(controller.isEnlarged)
         XCTAssertTrue(commands.validateMenuItem(left))
         XCTAssertTrue(commands.validateMenuItem(right))
         XCTAssertTrue(commands.validateMenuItem(pin))
@@ -279,29 +368,29 @@ final class PanelLargeWindowTests: XCTestCase {
         XCTAssertEqual(left.state, .off)
     }
 
-    func testCollapsedAndPullingPanelsRejectLargeModeAndEscapeReturnsToTheExpandedPanel() throws {
-        let fixture = try LargeWindowFixture(expanded: false)
+    func testCollapsedAndPullingPanelsRejectEnlargementAndEscapePreservesCollection() throws {
+        let fixture = try EnlargementFixture(expanded: false)
         defer { fixture.cleanUp() }
         let controller = fixture.controller
-        XCTAssertFalse(controller.canToggleLargeWindow)
-        controller.setLargeWindow(true)
+        XCTAssertFalse(controller.canToggleEnlargedPanel)
+        controller.setEnlargedPanel(true)
         fixture.sendPinch(phase: .began, amount: 0.30)
         fixture.sendPinch(phase: .ended, amount: 0)
-        XCTAssertFalse(controller.isLargeWindow)
+        XCTAssertFalse(controller.isEnlarged)
         controller.expand()
         fixture.pump()
         XCTAssertTrue(controller.beginPanelPull())
-        controller.setLargeWindow(true)
-        XCTAssertFalse(controller.isLargeWindow)
+        controller.setEnlargedPanel(true)
+        XCTAssertFalse(controller.isEnlarged)
         controller.endPanelPull(true)
         fixture.pump()
         controller.toggleNotes()
         fixture.pump()
-        controller.setLargeWindow(true)
+        controller.setEnlargedPanel(true)
         fixture.pump()
         controller.handleEscape()
         fixture.pump()
-        XCTAssertFalse(controller.isLargeWindow)
+        XCTAssertFalse(controller.isEnlarged)
         XCTAssertTrue(controller.isExpanded)
         XCTAssertTrue(controller.isShowingNotes)
         controller.handleEscape()
@@ -310,7 +399,7 @@ final class PanelLargeWindowTests: XCTestCase {
     }
 
     func testRoundTripKeepsTheMountedEditorSelectionUndoAndFirstResponder() throws {
-        let fixture = try LargeWindowFixture()
+        let fixture = try EnlargementFixture()
         defer { fixture.cleanUp() }
         let controller = fixture.controller
         let editor = try XCTUnwrap(fixture.descendants.compactMap { $0 as? MarkdownTextView }.first)
@@ -326,9 +415,9 @@ final class PanelLargeWindowTests: XCTestCase {
         XCTAssertTrue(undo.canUndo)
         let selectedID = fixture.store.selectedNoteID
 
-        controller.setLargeWindow(true)
+        controller.setEnlargedPanel(true)
         fixture.pump()
-        controller.setLargeWindow(false)
+        controller.setEnlargedPanel(false)
         fixture.pump()
         let restored = try XCTUnwrap(fixture.descendants.compactMap { $0 as? MarkdownTextView }.first)
         XCTAssertTrue(restored === editor)
@@ -345,84 +434,87 @@ final class PanelLargeWindowTests: XCTestCase {
     }
 
     func testAnimationBlocksReentrantCommandsAndOnlySignalsCompletedTransitions() throws {
-        let fixture = try LargeWindowFixture(reduceMotion: false)
+        let fixture = try EnlargementFixture(reduceMotion: false)
         defer { fixture.cleanUp() }
         let controller = fixture.controller
         let compactFrame = fixture.window.frame
-        controller.setLargeWindow(true)
-        XCTAssertTrue(controller.isLargeWindow)
-        XCTAssertTrue(controller.isChangingWindowMode)
-        XCTAssertFalse(controller.canToggleLargeWindow)
+        controller.setEnlargedPanel(true)
+        XCTAssertTrue(controller.isEnlarged)
+        XCTAssertTrue(controller.isChangingPanelSize)
+        XCTAssertFalse(controller.canToggleEnlargedPanel)
         XCTAssertEqual(fixture.recorder.transitions, 0)
-        controller.setLargeWindow(false)
+        controller.setEnlargedPanel(false)
         fixture.pump(for: 0.05)
-        XCTAssertTrue(controller.isLargeWindow)
+        XCTAssertTrue(controller.isEnlarged)
         XCTAssertNotEqual(fixture.window.frame, compactFrame)
         fixture.finishTransition()
-        XCTAssertTrue(controller.isLargeWindow)
-        XCTAssertFalse(controller.isChangingWindowMode)
+        XCTAssertTrue(controller.isEnlarged)
+        XCTAssertFalse(controller.isChangingPanelSize)
         XCTAssertEqual(fixture.recorder.transitions, 1)
 
-        controller.setLargeWindow(false)
-        XCTAssertTrue(controller.isChangingWindowMode)
-        XCTAssertFalse(controller.canToggleLargeWindow)
-        controller.setLargeWindow(true)
+        controller.setEnlargedPanel(false)
+        XCTAssertTrue(controller.isChangingPanelSize)
+        XCTAssertFalse(controller.canToggleEnlargedPanel)
+        controller.setEnlargedPanel(true)
         fixture.finishTransition()
-        XCTAssertFalse(controller.isLargeWindow)
-        XCTAssertFalse(controller.isChangingWindowMode)
+        XCTAssertFalse(controller.isEnlarged)
+        XCTAssertFalse(controller.isChangingPanelSize)
         XCTAssertEqual(fixture.window.frame, compactFrame)
         XCTAssertEqual(fixture.recorder.transitions, 2)
         XCTAssertTrue(controller.isExpanded)
     }
 
     func testHapticPreferenceIsReadWhenTheAnimationCompletes() throws {
-        let fixture = try LargeWindowFixture(reduceMotion: false)
+        let fixture = try EnlargementFixture(reduceMotion: false)
         defer { fixture.cleanUp() }
-        fixture.controller.setLargeWindow(true)
+        fixture.controller.setEnlargedPanel(true)
         fixture.preferences.usesHapticFeedback = false
         fixture.finishTransition()
         XCTAssertEqual(fixture.recorder.transitions, 0)
-        fixture.controller.setLargeWindow(false)
+        fixture.controller.setEnlargedPanel(false)
         fixture.preferences.usesHapticFeedback = true
         fixture.finishTransition()
         XCTAssertEqual(fixture.recorder.transitions, 1)
     }
 
-    func testNativeLiveResizeFinishesTheCurrentModeTransitionBeforeTakingOver() throws {
-        let fixture = try LargeWindowFixture(reduceMotion: false)
-        defer { fixture.cleanUp() }
-        let controller = fixture.controller
-        let compactFrame = fixture.window.frame
-        let notification = Notification(name: NSWindow.willStartLiveResizeNotification, object: fixture.window)
-        controller.setLargeWindow(true)
-        fixture.pump(for: 0.04)
-        XCTAssertTrue(controller.isChangingWindowMode)
-        controller.windowWillStartLiveResize(notification)
-        fixture.pump()
-        XCTAssertTrue(controller.isLargeWindow)
-        XCTAssertFalse(controller.isChangingWindowMode)
-        XCTAssertEqual(fixture.window.frame, PanelGeometry.largeWindowFrame(visibleFrame: fixture.screen.visibleFrame))
-        XCTAssertEqual(fixture.recorder.transitions, 1)
-        XCTAssertEqual(controller.contentSize, try XCTUnwrap(fixture.window.contentView).bounds.size)
-
-        controller.setLargeWindow(false)
-        fixture.pump(for: 0.04)
-        XCTAssertTrue(controller.isChangingWindowMode)
-        controller.windowWillStartLiveResize(notification)
-        fixture.pump(for: 0.25)
-        XCTAssertFalse(controller.isLargeWindow)
-        XCTAssertFalse(controller.isChangingWindowMode)
-        XCTAssertTrue(controller.isExpanded)
-        XCTAssertEqual(fixture.window.frame, compactFrame)
-        XCTAssertEqual(fixture.recorder.transitions, 2, "The cancelled animation timer must not finish a second time")
-        XCTAssertEqual(controller.contentSize, compactFrame.size)
+    func testSizeAnimationKeepsTheOuterEdgeFixedAndBlocksResizeUntilCompletion() throws {
+        for edge in ScreenEdge.allCases {
+            let fixture = try EnlargementFixture(edge: edge, reduceMotion: false)
+            defer { fixture.cleanUp() }
+            let controller = fixture.controller
+            let compactFrame = fixture.window.frame
+            let overlay = try XCTUnwrap(fixture.descendants.compactMap { $0 as? PanelResizeView }.first)
+            controller.setEnlargedPanel(true)
+            fixture.pump(for: 0.04)
+            XCTAssertTrue(controller.isChangingPanelSize)
+            XCTAssertFalse(overlay.isEnabled)
+            XCTAssertFalse(try XCTUnwrap(overlay.onBegin)())
+            XCTAssertEqual(edge == .right ? fixture.window.frame.maxX : fixture.window.frame.minX,
+                           edge == .right ? compactFrame.maxX : compactFrame.minX)
+            controller.setEdge(edge == .right ? .left : .right)
+            controller.adjustSize(by: 100)
+            controller.resetSize()
+            controller.collapse()
+            XCTAssertFalse(controller.beginPanelPull())
+            XCTAssertEqual(controller.edge, edge)
+            XCTAssertTrue(controller.isExpanded)
+            fixture.finishTransition()
+            XCTAssertTrue(overlay.isEnabled)
+            XCTAssertTrue(controller.isEnlarged)
+            XCTAssertEqual(fixture.recorder.transitions, 1)
+            controller.setEnlargedPanel(false)
+            fixture.finishTransition()
+            XCTAssertEqual(fixture.window.frame, compactFrame)
+            XCTAssertTrue(overlay.isEnabled)
+            XCTAssertEqual(fixture.recorder.transitions, 2)
+        }
     }
 
-    func testLargeWindowEditorAndCollectionOffscreenSnapshots() throws {
+    func testEnlargedPanelEditorAndCollectionOffscreenSnapshots() throws {
         guard let path = ProcessInfo.processInfo.environment["NOTCHNOTES_SNAPSHOT_DIR"] else {
             throw XCTSkip("Set NOTCHNOTES_SNAPSHOT_DIR to capture offscreen previews.")
         }
-        let fixture = try LargeWindowFixture()
+        let fixture = try EnlargementFixture()
         defer { fixture.cleanUp() }
         let controller = fixture.controller
         for body in [
@@ -440,20 +532,20 @@ final class PanelLargeWindowTests: XCTestCase {
         let selectedID = fixture.store.selectedNoteID
         let selection = NSRange(location: 2, length: 5)
         editor.setSelectedRange(selection)
-        controller.setLargeWindow(true)
+        controller.setEnlargedPanel(true)
         fixture.pump()
         let content = try XCTUnwrap(fixture.window.contentView)
         let pages = try XCTUnwrap(controller.swipeContentView)
         let resize = try XCTUnwrap(fixture.descendants.compactMap { $0 as? PanelResizeView }.first)
         XCTAssertEqual(controller.contentSize, content.bounds.size)
         XCTAssertGreaterThan(pages.document.bounds.width, 0)
-        XCTAssertLessThanOrEqual(pages.document.bounds.width, 900)
+        XCTAssertLessThanOrEqual(pages.document.bounds.width, content.bounds.width)
         XCTAssertFalse(pages.document.isHidden)
         XCTAssertTrue(pages.collection.isHidden)
         XCTAssertFalse(editor.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(editor.isEditable)
         XCTAssertTrue(editor.isSelectable)
-        XCTAssertFalse(resize.isEnabled)
+        XCTAssertTrue(resize.isEnabled)
         XCTAssertEqual(editor.selectedRange(), selection)
         XCTAssertTrue(fixture.window.firstResponder === editor)
 
@@ -469,7 +561,7 @@ final class PanelLargeWindowTests: XCTestCase {
             XCTAssertFalse(fixture.window.isVisible)
             XCTAssertFalse(fixture.window.isKeyWindow)
         }
-        try capture("notes-large-window-editor.png")
+        try capture("notes-enlarged-panel-editor.png")
         controller.toggleNotes()
         fixture.pump()
         let collection = try XCTUnwrap(fixture.descendants.compactMap { $0 as? NotesCollectionView }.first)
@@ -478,10 +570,10 @@ final class PanelLargeWindowTests: XCTestCase {
         XCTAssertTrue(collection.isInteractionEnabled)
         XCTAssertTrue(try XCTUnwrap(collection.tiles[selectedID]).button.isEnabled)
         XCTAssertEqual(fixture.store.selectedNoteID, selectedID)
-        try capture("notes-large-window-collection.png")
+        try capture("notes-enlarged-panel-collection.png")
         controller.closeNotes()
         fixture.pump()
-        controller.setLargeWindow(false)
+        controller.setEnlargedPanel(false)
         fixture.pump()
         let restored = try XCTUnwrap(fixture.descendants.compactMap { $0 as? MarkdownTextView }.first)
         XCTAssertTrue(restored === editor)
@@ -490,18 +582,18 @@ final class PanelLargeWindowTests: XCTestCase {
         XCTAssertEqual(fixture.store.selectedNoteID, selectedID)
     }
 
-    func testShutdownDuringAWindowModeAnimationCancelsItsCompletionAndAllowsReuse() throws {
-        let fixture = try LargeWindowFixture(reduceMotion: false)
+    func testShutdownDuringAPanelSizeAnimationCancelsItsCompletionAndAllowsReuse() throws {
+        let fixture = try EnlargementFixture(reduceMotion: false)
         defer { fixture.cleanUp() }
         let controller = fixture.controller
-        controller.setLargeWindow(true)
-        XCTAssertTrue(controller.isChangingWindowMode)
+        controller.setEnlargedPanel(true)
+        XCTAssertTrue(controller.isChangingPanelSize)
         controller.shutdown()
         fixture.pump(for: 0.25)
         XCTAssertNil(controller.window)
         XCTAssertFalse(controller.isExpanded)
-        XCTAssertFalse(controller.isLargeWindow)
-        XCTAssertFalse(controller.isChangingWindowMode)
+        XCTAssertFalse(controller.isEnlarged)
+        XCTAssertFalse(controller.isChangingPanelSize)
         XCTAssertEqual(controller.contentOpacity, 0)
         XCTAssertEqual(fixture.recorder.transitions, 0)
 
@@ -510,42 +602,29 @@ final class PanelLargeWindowTests: XCTestCase {
         let replacement = try XCTUnwrap(controller.window)
         XCTAssertFalse(replacement === fixture.window)
         controller.expand()
-        controller.setLargeWindow(true)
+        controller.setEnlargedPanel(true)
         replacement.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertTrue(controller.isLargeWindow)
+        XCTAssertTrue(controller.isEnlarged)
         XCTAssertTrue(controller.isExpanded)
         XCTAssertTrue(replacement.canBecomeKey)
         XCTAssertFalse(replacement.styleMask.contains(.fullScreen))
         XCTAssertEqual(fixture.recorder.transitions, 1)
         XCTAssertFalse(replacement.isVisible)
     }
-
-    private func assertCompactCommandsAreBlocked(_ fixture: LargeWindowFixture,
-                                                  file: StaticString = #filePath, line: UInt = #line) throws {
-        let controller = fixture.controller
-        let frame = fixture.window.frame
-        let overlay = try XCTUnwrap(fixture.descendants.compactMap { $0 as? PanelResizeView }.first)
-        controller.setEdge(.right)
-        controller.adjustSize(by: 100)
-        controller.resetSize()
-        XCTAssertFalse(controller.beginPanelPull(), file: file, line: line)
-        XCTAssertFalse(overlay.isEnabled, file: file, line: line)
-        XCTAssertEqual(controller.edge, .left, file: file, line: line)
-        XCTAssertEqual(fixture.window.frame, frame, file: file, line: line)
-    }
 }
 
 @MainActor
-private final class LargeWindowFixture {
-    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent("NotchNotes.LargeWindow.\(UUID())")
-    private let suite = "NotchNotes.LargeWindow.\(UUID())"
+private final class EnlargementFixture {
+    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent("NotchNotes.Enlargement.\(UUID())")
+    private let suite = "NotchNotes.Enlargement.\(UUID())"
     let defaults: UserDefaults
     let store: NotesStore
     let preferences: ToolbarPreferences
     let controller: PanelController
     let window: NSPanel
     let screen: NSScreen
-    let recorder: LargeWindowRecorder
+    let recorder: EnlargementRecorder
+    let swipes: EnlargementSwipeDriver
 
     init(edge: ScreenEdge = .right, expanded: Bool = true, reduceMotion: Bool = true) throws {
         _ = NSApplication.shared
@@ -555,15 +634,18 @@ private final class LargeWindowFixture {
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.set(edge.rawValue, forKey: "panel.screenEdge")
         store = NotesStore(fileURL: directory.appendingPathComponent("notes.json"))
-        store.updateSelectedBody("# Большое окно\n\nСохранить текст, выделение и историю отмены.")
+        store.updateSelectedBody("# Большая панель\n\nСохранить текст, выделение и историю отмены.")
         preferences = ToolbarPreferences(defaults: defaults)
-        let recorder = LargeWindowRecorder()
+        let recorder = EnlargementRecorder()
         self.recorder = recorder
         let haptics = PanelHaptics(preferences: preferences,
                                    performAlignment: { recorder.alignments += 1 },
                                    performTransition: { recorder.transitions += 1 })
+        let swipes = EnlargementSwipeDriver()
+        self.swipes = swipes
         controller = PanelController(store: store, toolbarPreferences: preferences, defaults: defaults,
-                                     haptics: haptics, shouldReduceMotion: { recorder.reduceMotion })
+                                     haptics: haptics, gestureHandler: swipes.handler,
+                                     shouldReduceMotion: { recorder.reduceMotion })
         controller.preparePanel(on: screen)
         window = try XCTUnwrap(controller.window)
         if expanded { controller.expand() }
@@ -580,8 +662,12 @@ private final class LargeWindowFixture {
 
     func sendPinch(phase: NSEvent.Phase, amount: CGFloat,
                    location: NSPoint = NSPoint(x: 100, y: 100), modifiers: NSEvent.ModifierFlags = []) {
-        window.sendEvent(LargeWindowPinchEvent(phase: phase, amount: amount, location: location,
+        window.sendEvent(EnlargementPinchEvent(phase: phase, amount: amount, location: location,
                                               modifiers: modifiers, window: window))
+    }
+
+    func beginSwipe(x: CGFloat) {
+        window.scrollWheel(with: EnlargementScrollEvent(x: x, window: window))
     }
 
     func pump(for interval: TimeInterval = 0.04) {
@@ -594,8 +680,8 @@ private final class LargeWindowFixture {
 
     func finishTransition() {
         let deadline = Date(timeIntervalSinceNow: 0.8)
-        while controller.isChangingWindowMode, Date() < deadline { pump(for: 0.01) }
-        XCTAssertFalse(controller.isChangingWindowMode, "Window transitions must finish without native Spaces callbacks")
+        while controller.isChangingPanelSize, Date() < deadline { pump(for: 0.01) }
+        XCTAssertFalse(controller.isChangingPanelSize, "Panel size transitions must finish without native Spaces callbacks")
         pump()
     }
 
@@ -606,13 +692,13 @@ private final class LargeWindowFixture {
     }
 }
 
-private final class LargeWindowRecorder {
+private final class EnlargementRecorder {
     var transitions = 0
     var alignments = 0
     var reduceMotion = true
 }
 
-private final class LargeWindowPinchEvent: NSEvent {
+private final class EnlargementPinchEvent: NSEvent {
     private let eventPhase: NSEvent.Phase
     private let amount: CGFloat
     private let point: NSPoint
@@ -635,6 +721,52 @@ private final class LargeWindowPinchEvent: NSEvent {
     override var magnification: CGFloat { amount }
     override var locationInWindow: NSPoint { point }
     override var modifierFlags: NSEvent.ModifierFlags { modifiers }
+    override var window: NSWindow? { targetWindow }
+    override var windowNumber: Int { targetWindow?.windowNumber ?? 0 }
+}
+
+@MainActor
+private final class EnlargementSwipeDriver {
+    lazy var handler = PanelGestureHandler(isSwipeNavigationEnabled: { true }, trackSwipe: {
+        [unowned self] _, _, _, _, callback in
+        callbackID = UUID()
+        trackingCallback = callback
+        deliver(amount: 0, phase: .began)
+    })
+    private var trackingCallback: PanelGestureHandler.SwipeTrackingHandler?
+    private var callbackID = UUID()
+
+    func deliver(amount: CGFloat, phase: NSEvent.Phase = [], complete: Bool = false) {
+        guard let callback = trackingCallback else { return }
+        let id = callbackID
+        var stop = ObjCBool(false)
+        callback(amount, phase, complete, &stop)
+        if (complete || stop.boolValue), callbackID == id { trackingCallback = nil }
+    }
+}
+
+private final class EnlargementScrollEvent: NSEvent {
+    private let x: CGFloat
+    private weak var targetWindow: NSWindow?
+
+    init(x: CGFloat, window: NSWindow) {
+        self.x = x
+        targetWindow = window
+        super.init()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var type: NSEvent.EventType { .scrollWheel }
+    override var phase: NSEvent.Phase { .began }
+    override var momentumPhase: NSEvent.Phase { [] }
+    override var modifierFlags: NSEvent.ModifierFlags { [] }
+    override var deltaX: CGFloat { x }
+    override var deltaY: CGFloat { 0 }
+    override var scrollingDeltaX: CGFloat { x }
+    override var scrollingDeltaY: CGFloat { 0 }
+    override var hasPreciseScrollingDeltas: Bool { true }
+    override var isDirectionInvertedFromDevice: Bool { true }
+    override var locationInWindow: NSPoint { NSPoint(x: 100, y: 100) }
     override var window: NSWindow? { targetWindow }
     override var windowNumber: Int { targetWindow?.windowNumber ?? 0 }
 }

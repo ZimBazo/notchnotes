@@ -6,69 +6,109 @@ final class PanelGeometryTests: XCTestCase {
     private let screen = NSRect(x: -1440, y: 100, width: 1440, height: 900)
     private let visible = NSRect(x: -1440, y: 140, width: 1440, height: 835)
 
-    func testLargeWindowCentersAtItsPreferredSizeInsideTheVisibleDesktop() {
-        let available = NSRect(x: -1800, y: 120, width: 1600, height: 1000)
-        let frame = PanelGeometry.largeWindowFrame(visibleFrame: available)
-        XCTAssertEqual(frame.size, NSSize(width: 960, height: 760))
-        XCTAssertEqual(frame.midX, available.midX)
-        XCTAssertEqual(frame.midY, available.midY)
-        XCTAssertTrue(available.insetBy(dx: 40, dy: 40).contains(frame))
+    func testEnlargedPanelGrowsInwardUpAndDownWhileKeepingItsDisplayEdge() {
+        let largeScreen = NSRect(x: -1920, y: 100, width: 1920, height: 1200)
+        let available = NSRect(x: -1920, y: 140, width: 1920, height: 1135)
+        for edge in ScreenEdge.allCases {
+            let compact = PanelGeometry.expandedFrame(screenFrame: largeScreen, visibleFrame: available,
+                                                      edge: edge, size: PanelGeometry.defaultSize, centerY: 700)
+            let enlarged = PanelGeometry.enlargedPanelFrame(screenFrame: largeScreen, visibleFrame: available,
+                                                            edge: edge, compactSize: compact.size,
+                                                            centerY: compact.midY)
+            XCTAssertEqual(enlarged.size, NSSize(width: 960, height: 760))
+            XCTAssertEqual(enlarged.midY, compact.midY)
+            XCTAssertLessThan(enlarged.minY, compact.minY)
+            XCTAssertGreaterThan(enlarged.maxY, compact.maxY)
+            if edge == .right {
+                XCTAssertEqual(enlarged.maxX, largeScreen.maxX)
+                XCTAssertLessThan(enlarged.minX, compact.minX)
+            } else {
+                XCTAssertEqual(enlarged.minX, largeScreen.minX)
+                XCTAssertGreaterThan(enlarged.maxX, compact.maxX)
+            }
+            XCTAssertTrue(available.contains(enlarged))
+        }
     }
 
-    func testLargeWindowFitsSmallerDisplaysWithoutCoveringTheirVisibleBounds() {
+    func testEnlargedPanelDoesNotShrinkAnAlreadyLargerCompactPanel() {
+        let largeScreen = NSRect(x: -2400, y: -300, width: 2400, height: 1600)
+        let available = largeScreen.insetBy(dx: 0, dy: 50)
+        for size in [NSSize(width: 1100, height: 900),
+                     NSSize(width: 1400, height: 400), NSSize(width: 400, height: 1000)] {
+            for edge in ScreenEdge.allCases {
+                let compact = PanelGeometry.expandedFrame(screenFrame: largeScreen, visibleFrame: available,
+                                                          edge: edge, size: size)
+                let enlarged = PanelGeometry.enlargedPanelFrame(screenFrame: largeScreen, visibleFrame: available,
+                                                                edge: edge, compactSize: compact.size)
+                XCTAssertGreaterThanOrEqual(enlarged.width, compact.width)
+                XCTAssertGreaterThanOrEqual(enlarged.height, compact.height)
+                XCTAssertTrue(available.contains(enlarged))
+            }
+        }
+    }
+
+    func testEnlargedPanelFitsSmallDisplaysAndRelaxesMarginsWithoutDetaching() {
         for available in [NSRect(x: 100, y: -700, width: 800, height: 600),
                           NSRect(x: -240, y: 40, width: 240, height: 210)] {
-            let frame = PanelGeometry.largeWindowFrame(visibleFrame: available)
-            XCTAssertTrue(available.contains(frame))
-            XCTAssertGreaterThan(frame.width, 0)
-            XCTAssertGreaterThan(frame.height, 0)
-            XCTAssertEqual(frame.midX, available.midX, accuracy: 0.5)
-            XCTAssertEqual(frame.midY, available.midY, accuracy: 0.5)
-            XCTAssertLessThanOrEqual(frame.width, 960)
-            XCTAssertLessThanOrEqual(frame.height, 760)
+            for edge in ScreenEdge.allCases {
+                let enlarged = PanelGeometry.enlargedPanelFrame(screenFrame: available, visibleFrame: available,
+                                                                edge: edge, compactSize: PanelGeometry.defaultSize)
+                let compact = PanelGeometry.expandedFrame(screenFrame: available, visibleFrame: available,
+                                                          edge: edge, size: PanelGeometry.defaultSize)
+                XCTAssertTrue(available.contains(enlarged))
+                XCTAssertGreaterThanOrEqual(enlarged.width, compact.width)
+                XCTAssertGreaterThanOrEqual(enlarged.height, compact.height)
+                XCTAssertEqual(enlarged.midY, available.midY)
+                XCTAssertEqual(edge == .right ? enlarged.maxX : enlarged.minX,
+                               edge == .right ? available.maxX : available.minX)
+                if available.height < PanelGeometry.minimumSize.height {
+                    XCTAssertEqual(enlarged, available)
+                } else {
+                    XCTAssertEqual(enlarged.minY, available.minY + 24)
+                    XCTAssertEqual(enlarged.maxY, available.maxY - 24)
+                }
+            }
         }
     }
 
-    func testDetachedWindowReturnsInsideChangedDesktopBoundsWithoutResettingItsSize() {
-        let available = NSRect(x: -900, y: 80, width: 900, height: 700)
-        let moved = NSRect(x: -1200, y: -200, width: 700, height: 500)
-        let constrained = PanelGeometry.constrainedWindowFrame(moved, visibleFrame: available)
-        XCTAssertEqual(constrained.size, moved.size)
-        XCTAssertEqual(constrained.origin, available.origin)
-        XCTAssertTrue(available.contains(constrained))
-        let oversized = NSRect(x: -1600, y: 500, width: 1600, height: 1200)
-        XCTAssertEqual(PanelGeometry.constrainedWindowFrame(oversized, visibleFrame: available), available)
-        let alreadyInside = NSRect(x: -850, y: 150, width: 600, height: 400)
-        XCTAssertEqual(PanelGeometry.constrainedWindowFrame(alreadyInside, visibleFrame: available), alreadyInside)
-        let offscreenTopRight = NSRect(x: 300, y: 1000, width: 600, height: 400)
-        let returned = PanelGeometry.constrainedWindowFrame(offscreenTopRight, visibleFrame: available)
-        XCTAssertEqual(returned.size, offscreenTopRight.size)
-        XCTAssertEqual(returned.maxX, available.maxX)
-        XCTAssertEqual(returned.maxY, available.maxY)
-        XCTAssertTrue(available.contains(returned))
+    func testEnlargedPanelKeepsDockClearOnTheInnerSideAndClampsItsVerticalCenter() {
+        let available = NSRect(x: screen.minX + 80, y: visible.minY,
+                               width: screen.width - 160, height: visible.height)
+        for edge in ScreenEdge.allCases {
+            let enlarged = PanelGeometry.enlargedPanelFrame(screenFrame: screen, visibleFrame: available,
+                                                            edge: edge, compactSize: NSSize(width: 9000, height: 9000),
+                                                            centerY: -9000)
+            XCTAssertEqual(enlarged.minY, available.minY + 24)
+            XCTAssertEqual(enlarged.maxY, available.maxY - 24)
+            if edge == .right {
+                XCTAssertEqual(enlarged.maxX, screen.maxX)
+                XCTAssertEqual(enlarged.minX, available.minX)
+            } else {
+                XCTAssertEqual(enlarged.minX, screen.minX)
+                XCTAssertEqual(enlarged.maxX, available.maxX)
+            }
+        }
     }
 
-    func testInvalidDetachedWindowGeometryFallsBackToAFiniteCenteredWindow() {
-        let available = NSRect(x: -1200, y: -700, width: 1200, height: 800)
-        for invalid in [NSRect.zero,
-                        NSRect(x: CGFloat.nan, y: 30, width: 600, height: 400),
-                        NSRect(x: 100, y: 30, width: CGFloat.infinity, height: 400)] {
-            let frame = PanelGeometry.constrainedWindowFrame(invalid, visibleFrame: available)
-            XCTAssertTrue(available.contains(frame))
-            XCTAssertGreaterThan(frame.width, 0)
-            XCTAssertGreaterThan(frame.height, 0)
-            XCTAssertEqual(frame.midX, available.midX, accuracy: 0.5)
-            XCTAssertEqual(frame.midY, available.midY, accuracy: 0.5)
-            XCTAssertLessThanOrEqual(frame.width, 960)
-            XCTAssertLessThanOrEqual(frame.height, 760)
-        }
-        for invalidVisible in [NSRect.zero, NSRect(x: CGFloat.infinity, y: 0, width: 900, height: 700)] {
-            let fallback = PanelGeometry.constrainedWindowFrame(available, visibleFrame: invalidVisible)
-            XCTAssertTrue(fallback.minX.isFinite)
-            XCTAssertTrue(fallback.minY.isFinite)
-            XCTAssertGreaterThan(fallback.width, 0)
-            XCTAssertGreaterThan(fallback.height, 0)
-            XCTAssertTrue(NSRect(x: 0, y: 0, width: 1, height: 1).contains(fallback))
+    func testInvalidEnlargedPanelInputsUseFiniteAttachedFallbacks() {
+        for edge in ScreenEdge.allCases {
+            let enlarged = PanelGeometry.enlargedPanelFrame(screenFrame: screen, visibleFrame: visible,
+                                                            edge: edge,
+                                                            compactSize: NSSize(width: CGFloat.nan, height: CGFloat.infinity),
+                                                            centerY: .nan)
+            XCTAssertEqual(enlarged.size, NSSize(width: 960, height: 760))
+            XCTAssertEqual(enlarged.midY, visible.midY)
+            XCTAssertEqual(edge == .right ? enlarged.maxX : enlarged.minX,
+                           edge == .right ? screen.maxX : screen.minX)
+            for invalidVisible in [NSRect.zero, NSRect(x: CGFloat.infinity, y: 0, width: 900, height: 700)] {
+                let fallback = PanelGeometry.enlargedPanelFrame(screenFrame: screen, visibleFrame: invalidVisible,
+                                                                edge: edge, compactSize: .zero)
+                XCTAssertTrue(screen.contains(fallback))
+                XCTAssertEqual(fallback.midY, screen.midY)
+            }
+            let fallback = PanelGeometry.enlargedPanelFrame(screenFrame: .zero, visibleFrame: visible,
+                                                            edge: edge, compactSize: PanelGeometry.defaultSize)
+            XCTAssertEqual(fallback, NSRect(x: 0, y: 0, width: 1, height: 1))
         }
     }
 
