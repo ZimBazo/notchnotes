@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class PanelMotionTests: XCTestCase {
-    func testMotionProfilesProgressMonotonicallyAndSettleAtExactEndpoints() {
+    func testMotionProfilesKeepBounceSubtleAndSettleAtExactEndpoints() {
         let profiles: [(String, MotionProfile)] = [
             ("opening", .opening), ("closing", .closing),
             ("enlargement", .enlargement), ("restoration", .restoration),
@@ -16,21 +16,31 @@ final class PanelMotionTests: XCTestCase {
             XCTAssertEqual(profile.value(at: profile.duration), 1, name)
             XCTAssertEqual(profile.value(at: profile.duration * 2), 1, name)
             var previous: CGFloat = 0
+            var peak: CGFloat = 0
             for sample in 0..<200 {
                 let elapsed = profile.duration * Double(sample) / 199
                 let value = profile.value(at: elapsed)
                 XCTAssertTrue(value.isFinite, name)
                 XCTAssertGreaterThanOrEqual(value, 0, name)
-                XCTAssertLessThanOrEqual(value, 1, name)
-                XCTAssertGreaterThanOrEqual(value, previous, name)
+                XCTAssertLessThanOrEqual(value, profile.allowsOvershoot ? 1.02 : 1, name)
+                if !profile.allowsOvershoot { XCTAssertGreaterThanOrEqual(value, previous, name) }
+                peak = max(peak, value)
                 previous = value
+            }
+
+            if profile.allowsOvershoot {
+                XCTAssertGreaterThan(peak, 1.005, "\(name) should have a small real spring overshoot")
+                XCTAssertGreaterThan(peak, profile.value(at: profile.duration * 0.9),
+                                     "\(name) should return from its peak before completion")
             }
 
             XCTAssertGreaterThan(profile.value(at: profile.duration * 0.8), 0.9,
                                  "\(name) should reach its destination promptly")
             let penultimate = profile.value(at: profile.duration * 0.99)
-            XCTAssertLessThan(penultimate, 1, "\(name) should settle rather than finish early")
-            XCTAssertLessThan(1 - penultimate, 0.01,
+            if !profile.allowsOvershoot {
+                XCTAssertLessThan(penultimate, 1, "\(name) should settle rather than finish early")
+            }
+            XCTAssertLessThan(abs(1 - penultimate), 0.01,
                               "\(name) should not jump visibly at completion")
         }
     }
@@ -42,6 +52,7 @@ final class PanelMotionTests: XCTestCase {
                 XCTAssertTrue(shortened.duration.isFinite)
                 XCTAssertGreaterThanOrEqual(shortened.duration, min(0.06, profile.duration))
                 XCTAssertLessThanOrEqual(shortened.duration, profile.duration)
+                XCTAssertEqual(shortened.allowsOvershoot, profile.allowsOvershoot)
             }
             XCTAssertLessThan(profile.remaining(0.1).duration, profile.duration)
             XCTAssertEqual(profile.remaining(1).duration, profile.duration)
@@ -58,7 +69,8 @@ final class PanelMotionTests: XCTestCase {
             let profile = MotionProfile.swipeSettlement(remainingProgress: remaining)
             XCTAssertTrue(profile.duration.isFinite)
             XCTAssertGreaterThanOrEqual(profile.duration, 0.025)
-            XCTAssertLessThanOrEqual(profile.duration, 0.10)
+            XCTAssertLessThanOrEqual(profile.duration, 0.08)
+            XCTAssertFalse(profile.allowsOvershoot, "Page settlements must stay inside their physical progress")
             XCTAssertEqual(profile.value(at: profile.duration), 1)
         }
         for remaining: CGFloat in [0, -1, .nan, .infinity, -.infinity] {

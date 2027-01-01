@@ -43,7 +43,7 @@ final class PanelLifecycleTests: XCTestCase {
                 if let firstMovement {
                     XCTAssertLessThanOrEqual(firstMovement, 0.050, "The first frame must not wait for a delayed start")
                 }
-                XCTAssertLessThanOrEqual(elapsed, expanding ? 0.290 : 0.230,
+                XCTAssertLessThanOrEqual(elapsed, expanding ? 0.230 : 0.180,
                                          "The \(expanding ? "opening" : "closing") transition must complete promptly on \(edge)")
                 if expanding {
                     assertSize(window.frame.size, equals: controller.contentSize)
@@ -298,7 +298,7 @@ final class PanelLifecycleTests: XCTestCase {
         }
     }
 
-    func testOpeningAnimationGrowsAttachedCurvedSurfaceMonotonicallyOnBothEdges() throws {
+    func testOpeningAnimationSoftlyOvershootsAndSettlesOnBothEdges() throws {
         let fixture = try makeFixture(shouldReduceMotion: { false })
         defer { fixture.cleanUp() }
         let controller = fixture.controller
@@ -335,11 +335,21 @@ final class PanelLifecycleTests: XCTestCase {
             XCTAssertFalse(controller.isTransitioning)
             XCTAssertGreaterThan(intermediateCount, 0, "The real animation must render an intermediate frame")
             assertSize(window.frame.size, equals: expandedSize)
-            for (previous, frame) in zip(frames, frames.dropFirst()) {
-                XCTAssertGreaterThanOrEqual(frame.width, previous.width - 0.5)
-                XCTAssertGreaterThanOrEqual(frame.height, previous.height - 0.5)
-                XCTAssertLessThanOrEqual(frame.width, expandedSize.width + 0.5)
-                XCTAssertLessThanOrEqual(frame.height, expandedSize.height + 0.5)
+            let available = PanelGeometry.expandedFrame(screenFrame: fixture.screen.frame,
+                                                         visibleFrame: fixture.screen.visibleFrame, edge: edge,
+                                                         size: NSSize(width: 1_000_000, height: 1_000_000))
+            let peakWidth = try XCTUnwrap(frames.map(\.width).max())
+            if available.width > expandedSize.width + 2 {
+                XCTAssertGreaterThan(peakWidth, expandedSize.width + 0.5,
+                                     "The mounted surface should show the spring's small overshoot")
+            }
+            for frame in frames {
+                XCTAssertGreaterThanOrEqual(frame.width, collapsed.width - 0.5)
+                XCTAssertGreaterThanOrEqual(frame.height, collapsed.height - 0.5)
+                XCTAssertLessThanOrEqual(frame.width, expandedSize.width + (expandedSize.width - collapsed.width) * 0.02 + 1)
+                XCTAssertLessThanOrEqual(frame.height, expandedSize.height + (expandedSize.height - collapsed.height) * 0.02 + 1)
+                XCTAssertTrue(available.insetBy(dx: -1, dy: -1).contains(frame),
+                              "The spring must fit the available display area")
                 if edge == .right {
                     XCTAssertEqual(frame.maxX, fixture.screen.frame.maxX, accuracy: 0.5)
                 } else {
@@ -352,6 +362,70 @@ final class PanelLifecycleTests: XCTestCase {
             XCTAssertFalse(window.isVisible)
             controller.collapse()
             waitUntil(in: window) { controller.showsCollapsedTab }
+        }
+    }
+
+    func testPullCanTakeOverTheOpeningSpringPeakWithoutJumpingOnBothEdges() throws {
+        for edge in ScreenEdge.allCases {
+            let fixture = try makeFixture(shouldReduceMotion: { false })
+            defer { fixture.cleanUp() }
+            let controller = fixture.controller
+            let window = try XCTUnwrap(controller.window)
+            controller.setEdge(edge)
+            let available = PanelGeometry.expandedFrame(screenFrame: fixture.screen.frame,
+                                                         visibleFrame: fixture.screen.visibleFrame, edge: edge,
+                                                         size: NSSize(width: 1_000_000, height: 1_000_000))
+            guard available.width > controller.contentSize.width + 2 else {
+                throw XCTSkip("A display with room for the opening spring peak is required")
+            }
+            controller.expand()
+            let targetWidth = controller.contentSize.width
+            let deadline = Date(timeIntervalSinceNow: 0.5)
+            while controller.isTransitioning, window.frame.width <= targetWidth + 0.5, Date() < deadline {
+                pump(window, for: 0.002)
+            }
+            let peak = window.frame
+            XCTAssertGreaterThan(peak.width, targetWidth + 0.5)
+            XCTAssertTrue(controller.isTransitioning)
+            XCTAssertTrue(controller.beginPanelPull())
+            XCTAssertEqual(window.frame, peak, "Taking over an overshooting frame must not snap back to the target")
+            controller.updatePanelPull(0)
+            XCTAssertEqual(window.frame, peak)
+            controller.updatePanelPull(edge == .right ? 10_000 : -10_000)
+            controller.endPanelPull(false)
+            waitUntil(in: window) { controller.showsCollapsedTab }
+            XCTAssertFalse(controller.isExpanded)
+            XCTAssertFalse(controller.isTransitioning)
+        }
+    }
+
+    func testOpeningSpringClampsMaximumSizedPanelsToAvailableDisplayBounds() throws {
+        for edge in ScreenEdge.allCases {
+            let fixture = try makeFixture(shouldReduceMotion: { false })
+            defer { fixture.cleanUp() }
+            let controller = fixture.controller
+            let window = try XCTUnwrap(controller.window)
+            controller.setEdge(edge)
+            controller.adjustSize(by: 1_000_000)
+            let available = PanelGeometry.expandedFrame(screenFrame: fixture.screen.frame,
+                                                         visibleFrame: fixture.screen.visibleFrame, edge: edge,
+                                                         size: NSSize(width: 1_000_000, height: 1_000_000))
+            controller.expand()
+            let targetSize = controller.contentSize
+            let deadline = Date(timeIntervalSinceNow: 0.5)
+            while controller.isTransitioning, Date() < deadline {
+                pump(window, for: 0.002)
+                let frame = window.frame
+                XCTAssertTrue(available.insetBy(dx: -1, dy: -1).contains(frame),
+                              "A full-size spring must not push past the menu bar, Dock or opposite edge")
+                XCTAssertEqual(edge == .right ? frame.maxX : frame.minX,
+                               edge == .right ? fixture.screen.frame.maxX : fixture.screen.frame.minX, accuracy: 0.5)
+            }
+            XCTAssertFalse(controller.isTransitioning)
+            assertSize(window.frame.size, equals: targetSize)
+            assertSize(window.frame.size, equals: available.size)
+            XCTAssertTrue(controller.isExpanded)
+            XCTAssertFalse(window.isVisible)
         }
     }
 

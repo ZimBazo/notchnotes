@@ -882,9 +882,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
         isTransitioning = true
         frameAnimation = PanelMotion.animate(profile: profile, update: { [weak self, weak panel] progress in
             guard let self, let panel else { return }
-            panel.setFrame(self.interpolatedFrame(from: start, to: target, progress: progress,
-                                                  attachedX: changesExpansion
-                                                    ? (self.edge == .right ? target.maxX : target.minX) : nil),
+            panel.setFrame(self.animationFrame(from: start, to: target, progress: progress, on: screen),
                            display: true)
         }, completion: { [weak self] in
             self?.frameAnimation = nil
@@ -915,6 +913,20 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
         let x = attachedX.map { edge == .right ? $0 - width : $0 }
             ?? (start.minX + (end.minX - start.minX) * progress)
         return NSRect(x: x, y: y, width: width, height: height)
+    }
+
+    private func animationFrame(from start: NSRect, to end: NSRect, progress: CGFloat,
+                                on screen: NSScreen) -> NSRect {
+        let raw = interpolatedFrame(from: start, to: end, progress: progress,
+                                    attachedX: edge == .right ? end.maxX : end.minX)
+        guard progress > 1 else { return raw }
+        // Limit only the spring's extra travel. Applying the expanded minimum
+        // during opening would make the small edge tab jump to 320 × 280.
+        var constrained = PanelGeometry.expandedFrame(screenFrame: screen.frame,
+                                                       visibleFrame: screen.visibleFrame,
+                                                       edge: edge, size: raw.size, centerY: raw.midY)
+        constrained.origin.y.round(.down)
+        return constrained
     }
 
     private func updateContentOpacity(for frame: NSRect) {
@@ -974,8 +986,7 @@ final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
         panelSizeAnimation = PanelMotion.animate(profile: enabled ? .enlargement : .restoration,
                                                  update: { [weak self, weak panel] progress in
             guard let self, let panel else { return }
-            panel.setFrame(self.interpolatedFrame(from: start, to: target, progress: progress,
-                                                  attachedX: self.edge == .right ? target.maxX : target.minX),
+            panel.setFrame(self.animationFrame(from: start, to: target, progress: progress, on: screen),
                            display: true)
         }, completion: finish)
     }

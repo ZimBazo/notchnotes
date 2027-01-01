@@ -521,6 +521,56 @@ final class PanelEnlargementTests: XCTestCase {
         }
     }
 
+    func testEnlargementSpringFitsAvailableSpaceAndSettlesAtTheExactTargetOnBothEdges() throws {
+        for edge in ScreenEdge.allCases {
+            let fixture = try EnlargementFixture(edge: edge, reduceMotion: false)
+            defer { fixture.cleanUp() }
+            let controller = fixture.controller
+            let compact = fixture.window.frame
+            var target = PanelGeometry.enlargedPanelFrame(screenFrame: fixture.screen.frame,
+                                                          visibleFrame: fixture.screen.visibleFrame, edge: edge,
+                                                          compactSize: compact.size, centerY: compact.midY)
+            target.origin.y.round(.down)
+            let available = PanelGeometry.expandedFrame(screenFrame: fixture.screen.frame,
+                                                         visibleFrame: fixture.screen.visibleFrame, edge: edge,
+                                                         size: NSSize(width: 1_000_000, height: 1_000_000))
+            controller.setEnlargedPanel(true)
+            var peakWidth = compact.width
+            let deadline = Date(timeIntervalSinceNow: 0.5)
+            while controller.isChangingPanelSize, Date() < deadline {
+                fixture.pump(for: 0.002)
+                let frame = fixture.window.frame
+                peakWidth = max(peakWidth, frame.width)
+                XCTAssertLessThanOrEqual(frame.width, target.width + (target.width - compact.width) * 0.02 + 1)
+                XCTAssertLessThanOrEqual(frame.height, target.height + (target.height - compact.height) * 0.02 + 1)
+                XCTAssertTrue(available.insetBy(dx: -1, dy: -1).contains(frame))
+                XCTAssertEqual(edge == .right ? frame.maxX : frame.minX,
+                               edge == .right ? fixture.screen.frame.maxX : fixture.screen.frame.minX, accuracy: 0.5)
+            }
+            XCTAssertFalse(controller.isChangingPanelSize)
+            if available.width > target.width + 2, target.width > compact.width + 100 {
+                XCTAssertGreaterThan(peakWidth, target.width + 0.5,
+                                     "A visible enlargement should include the small spring peak")
+            }
+            XCTAssertEqual(fixture.window.frame, target)
+            XCTAssertEqual(controller.contentSize, target.size)
+            controller.setEnlargedPanel(false)
+            fixture.finishTransition()
+            XCTAssertEqual(fixture.window.frame, compact)
+
+            controller.adjustSize(by: 1_000_000)
+            let resizeDeadline = Date(timeIntervalSinceNow: 0.5)
+            while controller.isTransitioning, Date() < resizeDeadline { fixture.pump(for: 0.002) }
+            XCTAssertFalse(controller.isTransitioning)
+            let maximum = fixture.window.frame
+            controller.setEnlargedPanel(true)
+            fixture.finishTransition()
+            XCTAssertEqual(fixture.window.frame, maximum,
+                           "A panel already at the display limit must not jump or shrink when enlarged")
+            XCTAssertTrue(available.insetBy(dx: -1, dy: -1).contains(fixture.window.frame))
+        }
+    }
+
     func testPullAndCollapseCanInterruptEnlargementWithoutAStaleCompletion() throws {
         let fixture = try EnlargementFixture(reduceMotion: false)
         defer { fixture.cleanUp() }
