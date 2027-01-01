@@ -5,6 +5,7 @@ final class PanelCommands: NSObject, NSMenuItemValidation {
     enum Command: Int {
         case togglePanel, toggleNotes, togglePin, togglePreview, toggleSource
         case leftEdge, rightEdge, largerText, smallerText, resetText
+        case toggleLargeWindow
     }
 
     private let controller: PanelController
@@ -32,6 +33,9 @@ final class PanelCommands: NSObject, NSMenuItemValidation {
         case .toggleSource:
             item.keyEquivalent = "m"
             item.keyEquivalentModifierMask = [.command, .option]
+        case .toggleLargeWindow:
+            item.keyEquivalent = "f"
+            item.keyEquivalentModifierMask = [.control, .command]
         case .largerText: item.keyEquivalent = "+"
         case .smallerText: item.keyEquivalent = "-"
         case .resetText: item.keyEquivalent = "0"
@@ -60,12 +64,14 @@ final class PanelCommands: NSObject, NSMenuItemValidation {
         item.state = .off
         switch command {
         case .togglePanel:
-            item.title = controller.isExpanded ? "Скрыть заметки" : "Открыть заметки"
+            item.title = controller.window?.isMiniaturized == true ? "Показать заметки"
+                : controller.isExpanded ? "Скрыть заметки" : "Открыть заметки"
         case .toggleNotes:
             item.title = controller.isShowingNotes ? "Вернуться к заметке" : "Показать список заметок"
         case .togglePin:
             item.title = "Закрепить панель"
             item.state = controller.isPinned ? .on : .off
+            return canPerform && !controller.isLargeWindow
         case .togglePreview:
             item.title = controller.isPreviewingMarkdown ? "Редактировать заметку" : "Читать заметку"
         case .toggleSource:
@@ -74,6 +80,10 @@ final class PanelCommands: NSObject, NSMenuItemValidation {
             let edge: ScreenEdge = command == .leftEdge ? .left : .right
             item.title = edge == .left ? "Слева" : "Справа"
             item.state = controller.edge == edge ? .on : .off
+            return canPerform && !controller.isLargeWindow
+        case .toggleLargeWindow:
+            item.title = controller.isLargeWindow ? "Вернуть к краю экрана" : "Развернуть в окно"
+            return controller.canToggleLargeWindow
         case .largerText:
             item.title = "Увеличить текст"
             return canPerform && textPreferences.canIncrease
@@ -102,6 +112,7 @@ final class PanelCommands: NSObject, NSMenuItemValidation {
         case .largerText: textPreferences.increase()
         case .smallerText: textPreferences.decrease()
         case .resetText: textPreferences.reset()
+        case .toggleLargeWindow: controller.setLargeWindow(!controller.isLargeWindow)
         }
     }
 }

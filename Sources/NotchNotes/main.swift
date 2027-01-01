@@ -74,6 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             viewMenu.addItem(panelCommands.item(command))
         }
         viewMenu.addItem(.separator())
+        viewMenu.addItem(panelCommands.item(.toggleLargeWindow))
+        viewMenu.addItem(.separator())
         let edgeItem = NSMenuItem(title: "Край экрана", action: nil, keyEquivalent: "")
         edgeItem.submenu = panelCommands.edgeMenu()
         viewMenu.addItem(edgeItem)
@@ -104,6 +106,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         textSizeItem.submenu = panelCommands.textSizeMenu()
         menu.addItem(textSizeItem)
         menu.addItem(.separator())
+        menu.addItem(panelCommands.item(.toggleLargeWindow))
+        menu.addItem(.separator())
         let settings = menu.addItem(withTitle: "Настройки…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         let folder = menu.addItem(withTitle: "Показать файл заметок", action: #selector(revealStorage), keyEquivalent: "")
@@ -116,7 +120,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func createNote() { panel.createNote() }
     @objc private func showSettings() {
         if settingsWindowController == nil {
-            settingsWindowController = SettingsWindowController(preferences: toolbarPreferences)
+            settingsWindowController = SettingsWindowController(preferences: toolbarPreferences,
+                                                                textPreferences: panel.textPreferences)
         }
         settingsWindowController?.show()
     }

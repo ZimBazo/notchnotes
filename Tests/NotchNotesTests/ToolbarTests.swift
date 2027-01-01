@@ -37,7 +37,8 @@ final class ToolbarTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ToolbarPreferences(defaults: defaults)
-        let controller = SettingsWindowController(preferences: preferences)
+        let controller = SettingsWindowController(preferences: preferences,
+                                                  textPreferences: DocumentTextPreferences(defaults: defaults))
         let window = try XCTUnwrap(controller.window)
         defer { window.close() }
         let content = try XCTUnwrap(window.contentView as? SettingsContentView)
@@ -81,6 +82,123 @@ final class ToolbarTests: XCTestCase {
         preferences.showsCollapseButton = false
         XCTAssertEqual(content.previewToggle.state, .off)
         XCTAssertEqual(content.collapseToggle.state, .off)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    func testFontSizeSettingsActionsPersistResetAndFollowSharedPreference() throws {
+        prepareApp()
+        let suite = "NotchNotes.FontSizeSettingsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(18.5, forKey: "document.bodyFontSize")
+        defaults.set(700, forKey: "panel.expandedWidth")
+        let textPreferences = DocumentTextPreferences(defaults: defaults)
+        let controller = SettingsWindowController(preferences: ToolbarPreferences(defaults: defaults),
+                                                  textPreferences: textPreferences)
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView as? SettingsContentView)
+        XCTAssertEqual(content.fontSizeSlider.doubleValue, 18.5)
+        XCTAssertEqual(textPreferences.pointSize, 18.5, "Opening Settings must retain an existing saved size")
+        XCTAssertEqual(content.fontSizeSlider.minValue, 12)
+        XCTAssertEqual(content.fontSizeSlider.maxValue, 32)
+        XCTAssertTrue(content.fontSizeSlider.isContinuous)
+        XCTAssertTrue(content.resetFontSizeButton.isEnabled)
+
+        content.fontSizeSlider.doubleValue = 23.7
+        XCTAssertTrue(content.fontSizeSlider.sendAction(content.fontSizeSlider.action, to: content.fontSizeSlider.target))
+        XCTAssertEqual(textPreferences.pointSize, 24)
+        XCTAssertEqual(content.fontSizeSlider.doubleValue, 24)
+        XCTAssertEqual(content.fontSizeValue.stringValue, "24 пт")
+        XCTAssertEqual(DocumentTextPreferences(defaults: defaults).pointSize, 24)
+
+        let rightArrow = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                       windowNumber: window.windowNumber, context: nil,
+                                                       characters: String(UnicodeScalar(NSRightArrowFunctionKey)!),
+                                                       charactersIgnoringModifiers: String(UnicodeScalar(NSRightArrowFunctionKey)!),
+                                                       isARepeat: false, keyCode: 124))
+        content.fontSizeSlider.keyDown(with: rightArrow)
+        XCTAssertEqual(textPreferences.pointSize, 25)
+        let leftArrow = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                      windowNumber: window.windowNumber, context: nil,
+                                                      characters: String(UnicodeScalar(NSLeftArrowFunctionKey)!),
+                                                      charactersIgnoringModifiers: String(UnicodeScalar(NSLeftArrowFunctionKey)!),
+                                                      isARepeat: false, keyCode: 123))
+        content.fontSizeSlider.keyDown(with: leftArrow)
+        XCTAssertEqual(textPreferences.pointSize, 24)
+
+        XCTAssertTrue(content.fontSizeSlider.accessibilityPerformIncrement())
+        XCTAssertEqual(textPreferences.pointSize, 25)
+        XCTAssertTrue(content.fontSizeSlider.accessibilityPerformDecrement())
+        XCTAssertEqual(textPreferences.pointSize, 24)
+        textPreferences.setPointSize(18.5)
+        XCTAssertTrue(content.fontSizeSlider.accessibilityPerformIncrement())
+        XCTAssertEqual(textPreferences.pointSize, 19)
+        textPreferences.setPointSize(18.5)
+        XCTAssertTrue(content.fontSizeSlider.accessibilityPerformDecrement())
+        XCTAssertEqual(textPreferences.pointSize, 18)
+        content.fontSizeSlider.isEnabled = false
+        XCTAssertFalse(content.fontSizeSlider.accessibilityPerformIncrement())
+        XCTAssertEqual(textPreferences.pointSize, 18)
+        content.fontSizeSlider.isEnabled = true
+
+        for size in [12.0, 32.0] {
+            content.fontSizeSlider.doubleValue = size
+            XCTAssertTrue(content.fontSizeSlider.sendAction(content.fontSizeSlider.action, to: content.fontSizeSlider.target))
+            XCTAssertEqual(Double(textPreferences.pointSize), size)
+            XCTAssertEqual(Double(DocumentTextPreferences(defaults: defaults).pointSize), size)
+        }
+
+        textPreferences.decrease()
+        XCTAssertEqual(content.fontSizeSlider.doubleValue, 30)
+        XCTAssertEqual(content.fontSizeValue.stringValue, "30 пт")
+        content.resetFontSizeButton.performClick(nil)
+        XCTAssertEqual(textPreferences.pointSize, 16)
+        XCTAssertEqual(content.fontSizeSlider.doubleValue, 16)
+        XCTAssertEqual(content.fontSizeValue.stringValue, "16 пт")
+        XCTAssertFalse(content.resetFontSizeButton.isEnabled)
+        XCTAssertNil(defaults.object(forKey: "document.bodyFontSize"))
+        XCTAssertEqual(defaults.double(forKey: "panel.expandedWidth"), 700)
+
+        textPreferences.increase()
+        XCTAssertTrue(content.resetFontSizeButton.isEnabled)
+        XCTAssertEqual(content.fontSizeSlider.doubleValue, 18)
+        textPreferences.reset()
+        XCTAssertFalse(content.resetFontSizeButton.isEnabled)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    func testFontSizeSettingsHaveNativeAppearanceVisibleLabelsAndKeyboardOrder() throws {
+        prepareApp()
+        let suite = "NotchNotes.FontSizeSettingsLayoutTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = SettingsWindowController(preferences: ToolbarPreferences(defaults: defaults),
+                                                  textPreferences: DocumentTextPreferences(defaults: defaults))
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView as? SettingsContentView)
+        XCTAssertNil(window.appearance)
+        XCTAssertEqual(content.fontSizeLabel.stringValue, "Размер текста")
+        XCTAssertEqual(content.fontSizeSlider.accessibilityLabel(), content.fontSizeLabel.stringValue)
+        XCTAssertFalse(content.resetFontSizeButton.isEnabled)
+        XCTAssertTrue(content.hapticToggle.nextKeyView === content.fontSizeSlider)
+        XCTAssertTrue(content.fontSizeSlider.nextKeyView === content.resetFontSizeButton)
+        XCTAssertTrue(content.resetFontSizeButton.nextKeyView === content.previewToggle)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: appearance)
+            _ = try bitmap(content)
+            for control in [content.fontSizeLabel, content.fontSizeSlider,
+                            content.fontSizeValue, content.resetFontSizeButton] {
+                XCTAssertTrue(content.bounds.contains(control.frame))
+                XCTAssertGreaterThan(control.frame.width, 0)
+                XCTAssertGreaterThan(control.frame.height, 0)
+                XCTAssertFalse(control.hasAmbiguousLayout)
+                XCTAssertNil(control.appearance)
+            }
+            XCTAssertLessThan(content.fontSizeSlider.frame.maxX, content.fontSizeValue.frame.minX)
+            XCTAssertLessThan(content.fontSizeValue.frame.maxX, content.resetFontSizeButton.frame.minX)
+        }
         XCTAssertFalse(window.isVisible)
     }
 
@@ -193,7 +311,8 @@ final class ToolbarTests: XCTestCase {
             try writeIfRequested(bitmap(view), name: name)
             XCTAssertFalse(window.isVisible)
         }
-        let controller = SettingsWindowController(preferences: preferences)
+        let controller = SettingsWindowController(preferences: preferences,
+                                                  textPreferences: DocumentTextPreferences(defaults: defaults))
         let window = try XCTUnwrap(controller.window)
         defer { window.close() }
         let content = try XCTUnwrap(window.contentView)

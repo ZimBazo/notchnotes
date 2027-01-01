@@ -10,7 +10,9 @@ enum ScreenEdge: String, CaseIterable {
 }
 
 @MainActor
-final class PanelController: NSObject, ObservableObject {
+final class PanelController: NSObject, ObservableObject, NSWindowDelegate {
+    @Published private(set) var isLargeWindow = false
+    @Published private(set) var isChangingWindowMode = false
     @Published private(set) var isExpanded = false
     @Published var isPinned = false
     @Published private(set) var isPreviewingMarkdown = false
@@ -35,6 +37,9 @@ final class PanelController: NSObject, ObservableObject {
     private let shouldReduceMotion: () -> Bool
     private let haptics: PanelHaptics
     private let gestureHandler: PanelGestureHandler
+    private var windowModeAnimation: PanelMotion?
+    private var finishWindowModeTransition: (() -> Void)?
+    private var magnificationAmount: CGFloat?
     private enum SwipeNavigation { case panel, notes(showing: Bool), quickPreview }
     private var swipeNavigation: SwipeNavigation?
     private weak var swipeFirstResponder: NSResponder?
@@ -92,6 +97,10 @@ final class PanelController: NSObject, ObservableObject {
     var showsCollapsedTab: Bool { !isExpanded && (!isTransitioning || isPullingPanel) }
     var isSwipingNotes: Bool { isSwipingToNotes || isSwipingFromNotes }
     var reducesMotion: Bool { shouldReduceMotion() }
+    var canToggleLargeWindow: Bool {
+        panel != nil && isExpanded && !isChangingWindowMode && !isTransitioning && !isPullingPanel && !isSwipingNotes
+            && panel?.attachedSheet == nil && !isTrackingNoteContextMenu(in: panel?.contentView)
+    }
 
     func start() {
         guard panel == nil, let screen = initialScreen else { return }
@@ -117,6 +126,7 @@ final class PanelController: NSObject, ObservableObject {
             defer: false
         )
         panel.title = "NotchNotes"
+        panel.delegate = self
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -129,7 +139,14 @@ final class PanelController: NSObject, ObservableObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.animationBehavior = .none
         panel.onEscape = { [weak self] in self?.handleEscape() }
-        panel.onFrameChange = { [weak self] frame in self?.updateContentOpacity(for: frame) }
+        panel.onFrameChange = { [weak self, weak panel] frame in
+            guard let self else { return }
+            if self.isLargeWindow {
+                if let panel { self.contentSize = panel.contentView?.bounds.size ?? panel.contentLayoutRect.size }
+            } else {
+                self.updateContentOpacity(for: frame)
+            }
+        }
         let hostingView = NSHostingView(rootView: NotesPanelView(
             store: store,
             controller: self,
@@ -159,6 +176,7 @@ final class PanelController: NSObject, ObservableObject {
         gestureHandler.isEnabled = { [weak self, weak panel] in
             guard let self, let panel else { return false }
             return (self.swipeNavigation != nil || !self.isPullingPanel)
+                && !self.isChangingWindowMode
                 && panel.attachedSheet == nil && !self.isTrackingNoteContextMenu(in: panel.contentView)
         }
         gestureHandler.swipeDirection = { [weak self] in self?.isExpanded == true ? .right : .left }
@@ -168,6 +186,7 @@ final class PanelController: NSObject, ObservableObject {
             if self.noteCollection(in: panel?.contentView)?.isQuickPreviewOpen == true {
                 return direction == .right
             }
+            if self.isLargeWindow && self.isShowingNotes { return direction == .left }
             return direction == .right || self.isShowingNotes
         }
         gestureHandler.canBeginSwipe = { [weak self, weak panel] event in
@@ -175,6 +194,7 @@ final class PanelController: NSObject, ObservableObject {
             let point = content.convert(event.locationInWindow, from: nil)
             guard content.bounds.contains(point) else { return false }
             if self.isExpanded {
+                if self.isLargeWindow { return true }
                 return EdgeSurface(edge: self.edge).path(in: content.bounds).contains(point)
             }
             var target = content.hitTest(point)
@@ -187,17 +207,12 @@ final class PanelController: NSObject, ObservableObject {
             return false
         }
         gestureHandler.canMagnify = { [weak self, weak panel] event in
-            guard let self, let panel, self.isExpanded, !self.isShowingNotes,
-                  !self.isPullingPanel, !self.isSwipingNotes,
+            guard let self, let panel, self.isExpanded, !self.isChangingWindowMode,
+                  !self.isPullingPanel, !self.isSwipingNotes, !self.isTransitioning,
                   let content = panel.contentView else { return false }
-            var target = content.hitTest(content.convert(event.locationInWindow, from: nil))
-            while let view = target {
-                if let scroll = view as? NSScrollView, let text = scroll.documentView as? NSTextView {
-                    return text.isSelectable && (text is MarkdownTextView || text.accessibilityLabel() == "Просмотр Markdown")
-                }
-                target = view.superview
-            }
-            return false
+            let point = content.convert(event.locationInWindow, from: nil)
+            return content.bounds.contains(point) && (self.isLargeWindow
+                || EdgeSurface(edge: self.edge).path(in: content.bounds).contains(point))
         }
         gestureHandler.onSwipeBegan = { [weak self] in self?.beginSwipeNavigation() ?? false }
         gestureHandler.onSwipeCancelled = { [weak self] in self?.finishSwipeNavigation(cancelled: true) }
@@ -208,10 +223,17 @@ final class PanelController: NSObject, ObservableObject {
             else if self.isExpanded { self.navigateBack() }
             else { self.expand() }
         }
-        gestureHandler.onMagnificationBegan = { [weak self] in self?.textPreferences.beginMagnification() }
-        gestureHandler.onMagnify = { [weak self] delta in self?.textPreferences.magnify(by: delta) }
+        gestureHandler.onMagnificationBegan = { [weak self] in self?.magnificationAmount = 0 }
+        gestureHandler.onMagnify = { [weak self] delta in
+            guard let self, let amount = self.magnificationAmount else { return }
+            self.magnificationAmount = min(2, max(-2, amount + delta))
+        }
         gestureHandler.onMagnificationEnded = { [weak self] cancelled in
-            self?.textPreferences.endMagnification(cancelled: cancelled)
+            guard let self, let amount = self.magnificationAmount else { return }
+            self.magnificationAmount = nil
+            guard !cancelled else { return }
+            if amount >= 0.15 { self.setLargeWindow(true) }
+            else if amount <= -0.15 { self.setLargeWindow(false) }
         }
         gestureHandler.onSwipeProgress = { [weak self] progress in
             guard let self else { return }
@@ -297,7 +319,7 @@ final class PanelController: NSObject, ObservableObject {
     }
 
     func beginPanelPull() -> Bool {
-        guard panelPull == nil, let panel, let screen = attachedScreen,
+        guard !isLargeWindow, panelPull == nil, let panel, let screen = attachedScreen,
               panel.attachedSheet == nil, !isTrackingNoteContextMenu(in: panel.contentView) else { return false }
         noteCollection(in: panel.contentView)?.closeQuickPreview()
         commitEditorInput()
@@ -405,7 +427,7 @@ final class PanelController: NSObject, ObservableObject {
     private func installEventMonitors() {
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             DispatchQueue.main.async {
-                guard let self, self.isExpanded, !self.isPinned,
+                guard let self, self.isExpanded, !self.isPinned, !self.isLargeWindow,
                       let panel = self.panel,
                       !panel.frame.contains(NSEvent.mouseLocation) else { return }
                 self.collapse()
@@ -447,7 +469,15 @@ final class PanelController: NSObject, ObservableObject {
     }
 
     func toggle() {
-        isExpanded ? collapse() : expand()
+        if panel?.isMiniaturized == true {
+            panel?.deminiaturize(nil)
+            if presentsPanel {
+                NSApplication.shared.activate(ignoringOtherApps: true)
+                panel?.makeKeyAndOrderFront(nil)
+            }
+        } else {
+            isExpanded ? collapse() : expand()
+        }
     }
 
     func createNote() {
@@ -493,6 +523,7 @@ final class PanelController: NSObject, ObservableObject {
     }
 
     func expand() {
+        if panel?.isMiniaturized == true { panel?.deminiaturize(nil) }
         cancelPanelPull()
         guard !isExpanded, let panel, panel.attachedSheet == nil else { return }
         isExpanded = true
@@ -506,6 +537,11 @@ final class PanelController: NSObject, ObservableObject {
     }
 
     func collapse() {
+        if isLargeWindow {
+            guard canToggleLargeWindow else { return }
+            changeWindowMode(toLargeWindow: false) { [weak self] in self?.collapse() }
+            return
+        }
         cancelPanelPull()
         guard isExpanded, panel?.attachedSheet == nil else { return }
         gestureHandler.cancel()
@@ -555,11 +591,12 @@ final class PanelController: NSObject, ObservableObject {
         if isPullingPanel { cancelPanelPull() }
         else if let collection = noteCollection(in: panel?.contentView), collection.isQuickPreviewOpen {
             collection.closeQuickPreview()
-        } else if isShowingNotes { closeNotes() } else { collapse() }
+        } else if isLargeWindow { setLargeWindow(false) }
+        else if isShowingNotes { closeNotes() } else { collapse() }
     }
 
     func setEdge(_ edge: ScreenEdge) {
-        guard self.edge != edge, panel?.attachedSheet == nil else { return }
+        guard !isLargeWindow, self.edge != edge, panel?.attachedSheet == nil else { return }
         gestureHandler.cancel()
         cancelPanelPull()
         resizeView?.isEnabled = false
@@ -570,7 +607,7 @@ final class PanelController: NSObject, ObservableObject {
     }
 
     func resetSize() {
-        guard panel?.attachedSheet == nil else { return }
+        guard !isLargeWindow, panel?.attachedSheet == nil else { return }
         endResize()
         preferredSize = PanelGeometry.defaultSize
         expandedCenterY = nil
@@ -580,7 +617,7 @@ final class PanelController: NSObject, ObservableObject {
     }
 
     func adjustSize(by amount: CGFloat) {
-        guard let screen = attachedScreen, panel?.attachedSheet == nil else { return }
+        guard !isLargeWindow, let screen = attachedScreen, panel?.attachedSheet == nil else { return }
         endResize()
         let current = frame(on: screen, expanded: true)
         preferredSize = NSSize(width: current.width + amount, height: current.height + amount)
@@ -590,7 +627,7 @@ final class PanelController: NSObject, ObservableObject {
     }
 
     private func beginResize() -> Bool {
-        guard isExpanded, !isPullingPanel, let panel, panel.attachedSheet == nil else { return false }
+        guard isExpanded, !isLargeWindow, !isPullingPanel, let panel, panel.attachedSheet == nil else { return false }
         gestureHandler.cancel()
         cancelFrameAnimation()
         resizeStartFrame = panel.frame
@@ -670,11 +707,19 @@ final class PanelController: NSObject, ObservableObject {
     func shutdown() {
         gestureHandler.cancel()
         panelPull = nil
+        isExpanded = false
+        contentOpacity = 0
         isPullingPanel = false
         isTransitioning = false
         isSwipingToNotes = false
         isSwipingFromNotes = false
         swipeFirstResponder = nil
+        windowModeAnimation?.cancel()
+        windowModeAnimation = nil
+        finishWindowModeTransition = nil
+        isLargeWindow = false
+        isChangingWindowMode = false
+        magnificationAmount = nil
         backGestureProgress = 0
         resizeView?.isEnabled = false
         cancelFrameAnimation()
@@ -688,6 +733,7 @@ final class PanelController: NSObject, ObservableObject {
         screenObserver = nil
         accessibilityObserver = nil
         panel?.orderOut(nil)
+        panel?.delegate = nil
         panel = nil
         resizeView = nil
         presentsPanel = false
@@ -742,6 +788,17 @@ final class PanelController: NSObject, ObservableObject {
 
     private func reposition(animated: Bool, changesExpansion: Bool = false) {
         guard let panel, let screen = attachedScreen else { return }
+        guard !isLargeWindow else {
+            windowModeAnimation?.cancel()
+            windowModeAnimation = nil
+            finishWindowModeTransition?()
+            if isLargeWindow {
+                let visible = (panel.screen ?? screen).visibleFrame
+                panel.setFrame(PanelGeometry.constrainedWindowFrame(panel.frame, visibleFrame: visible), display: true)
+            }
+            contentSize = panel.contentView?.bounds.size ?? panel.contentLayoutRect.size
+            return
+        }
         gestureHandler.cancel()
         if let pull = panelPull {
             panelPull = nil
@@ -839,6 +896,115 @@ final class PanelController: NSObject, ObservableObject {
         // for most of a short transition, and avoid publishing every animation frame.
         let opacity = widthProgress > 0 ? 1.0 : 0.0
         if contentOpacity != opacity { contentOpacity = opacity }
+    }
+
+    func setLargeWindow(_ enabled: Bool) {
+        guard canToggleLargeWindow, enabled != isLargeWindow else { return }
+        changeWindowMode(toLargeWindow: enabled)
+    }
+
+    private func changeWindowMode(toLargeWindow enabled: Bool, completion: (() -> Void)? = nil) {
+        guard let panel, let screen = attachedScreen else { return }
+        if panel.isMiniaturized { panel.deminiaturize(nil) }
+        gestureHandler.cancel()
+        commitEditorInput()
+        noteCollection(in: panel.contentView)?.closeQuickPreview()
+        let responder = panel.firstResponder
+        cancelFrameAnimation()
+        isChangingWindowMode = true
+        contentOpacity = 1
+        resizeView?.isEnabled = false
+
+        let target: NSRect
+        if enabled {
+            isLargeWindow = true
+            panel.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent = true
+            panel.appearance = NSAppearance(named: .darkAqua)
+            panel.backgroundColor = .black
+            panel.hasShadow = true
+            panel.isMovable = true
+            panel.level = .normal
+            panel.collectionBehavior = [.managed, .fullScreenNone, .fullScreenDisallowsTiling]
+            target = PanelGeometry.largeWindowFrame(visibleFrame: screen.visibleFrame)
+            panel.minSize = NSSize(width: min(480, target.width), height: min(360, target.height))
+        } else {
+            // Keep the detached layout until the return animation reaches the display edge.
+            panel.minSize = .zero
+            target = frame(on: screen, expanded: true)
+        }
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            panel.standardWindowButton(button)?.isEnabled = false
+        }
+        let finish = { [weak self, weak panel, weak responder] in
+            guard let self, let panel else { return }
+            self.finishWindowModeTransition = nil
+            self.windowModeAnimation = nil
+            if enabled {
+                let visible = (panel.screen ?? self.attachedScreen)?.visibleFrame ?? screen.visibleFrame
+                panel.setFrame(PanelGeometry.constrainedWindowFrame(target, visibleFrame: visible), display: true)
+            } else {
+                panel.styleMask = [.borderless]
+                panel.titleVisibility = .visible
+                panel.titlebarAppearsTransparent = false
+                panel.appearance = nil
+                panel.backgroundColor = .clear
+                panel.hasShadow = false
+                panel.isMovable = false
+                panel.level = .floating
+                panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+                // Removing the title bar changes the frame; restore the exact edge geometry.
+                let restoredFrame = self.attachedScreen.map { self.frame(on: $0, expanded: true) } ?? target
+                panel.setFrame(restoredFrame, display: true)
+                self.isLargeWindow = false
+            }
+            for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                panel.standardWindowButton(button)?.isEnabled = true
+            }
+            self.contentSize = panel.contentView?.bounds.size ?? panel.contentLayoutRect.size
+            self.contentOpacity = 1
+            self.isChangingWindowMode = false
+            self.resizeView?.isEnabled = !enabled && self.isExpanded
+            self.haptics.transition()
+            self.restoreFocusAfterGesture(responder)
+            completion?()
+        }
+        finishWindowModeTransition = finish
+        let start = panel.frame
+        guard !shouldReduceMotion(), start != target else {
+            panel.setFrame(target, display: true)
+            finish()
+            return
+        }
+        windowModeAnimation = PanelMotion.animate(duration: 0.18, update: { [weak self, weak panel] progress in
+            guard let self, let panel else { return }
+            panel.setFrame(self.interpolatedFrame(from: start, to: target, progress: progress, attachedX: nil),
+                           display: true)
+        }, completion: finish)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard let panel, notification.object as? NSWindow === panel, isLargeWindow else { return }
+        contentSize = panel.contentView?.bounds.size ?? panel.contentLayoutRect.size
+    }
+
+    func windowWillStartLiveResize(_ notification: Notification) {
+        guard notification.object as? NSWindow === panel, isChangingWindowMode else { return }
+        windowModeAnimation?.cancel()
+        windowModeAnimation = nil
+        finishWindowModeTransition?()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === panel else { return true }
+        collapse()
+        return false
+    }
+
+    func windowShouldZoom(_ window: NSWindow, toFrame newFrame: NSRect) -> Bool {
+        if window === panel { setLargeWindow(!isLargeWindow) }
+        return false
     }
 }
 

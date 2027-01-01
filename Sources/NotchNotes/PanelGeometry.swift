@@ -12,6 +12,26 @@ enum PanelGeometry {
     static let defaultSize = NSSize(width: 380, height: 520)
     static let minimumSize = NSSize(width: 320, height: 280)
 
+    static func largeWindowFrame(visibleFrame: NSRect) -> NSRect {
+        let visible = isUsable(visibleFrame) ? visibleFrame : NSRect(x: 0, y: 0, width: 1, height: 1)
+        let marginX = min(40, visible.width * 0.05)
+        let marginY = min(40, visible.height * 0.05)
+        let size = NSSize(width: min(960, visible.width - marginX * 2),
+                          height: min(760, visible.height - marginY * 2))
+        return NSRect(x: (visible.midX - size.width / 2).rounded(.down),
+                      y: (visible.midY - size.height / 2).rounded(.down),
+                      width: size.width, height: size.height)
+    }
+
+    static func constrainedWindowFrame(_ frame: NSRect, visibleFrame: NSRect) -> NSRect {
+        guard isUsable(frame), isUsable(visibleFrame) else { return largeWindowFrame(visibleFrame: visibleFrame) }
+        let width = min(frame.width, visibleFrame.width)
+        let height = min(frame.height, visibleFrame.height)
+        return NSRect(x: clamped(frame.minX, lower: visibleFrame.minX, upper: visibleFrame.maxX - width),
+                      y: clamped(frame.minY, lower: visibleFrame.minY, upper: visibleFrame.maxY - height),
+                      width: width, height: height)
+    }
+
     static func expandedFrame(screenFrame: NSRect, visibleFrame: NSRect, edge: ScreenEdge,
                               size: NSSize, centerY: CGFloat? = nil) -> NSRect {
         let (screen, visible) = usableFrames(screenFrame: screenFrame, visibleFrame: visibleFrame)

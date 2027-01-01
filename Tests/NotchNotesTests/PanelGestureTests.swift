@@ -317,84 +317,90 @@ final class PanelGestureTests: XCTestCase {
         XCTAssertEqual(count, 0)
     }
 
-    func testPinchUsesStartingLocationAndAdditiveScalePreservesBoundariesAndRestoresOnCancellation() throws {
-        let suite = "NotchNotes.PanelGestureTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let preferences = DocumentTextPreferences(defaults: defaults)
+    func testPinchUsesStartingLocationAndReportsAccumulatedAmountsWithItsCompletion() {
         let fixture = SwipeFixture()
-        var isOverText = false
-        fixture.handler.canMagnify = { _ in isOverText }
-        fixture.handler.onMagnificationBegan = preferences.beginMagnification
-        fixture.handler.onMagnify = preferences.magnify
-        fixture.handler.onMagnificationEnded = preferences.endMagnification
+        let callbacks = PinchCallbacks(handler: fixture.handler)
+        var isOverTarget = false
+        fixture.handler.canMagnify = { _ in isOverTarget }
         XCTAssertFalse(fixture.handler.handle(GestureEvent(.magnify, phase: .began, magnification: 0.1)))
-        XCTAssertEqual(preferences.pointSize, 16)
-        isOverText = true
+        XCTAssertEqual(callbacks.began, 0)
+        XCTAssertTrue(callbacks.deltas.isEmpty)
+        XCTAssertTrue(callbacks.ended.isEmpty)
+        isOverTarget = true
         XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .began, magnification: 0.1)))
-        isOverText = false
+        isOverTarget = false
         XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .changed, magnification: 0.1)))
-        XCTAssertEqual(preferences.pointSize, 19.2, accuracy: 0.0001)
-        XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .ended)))
-        XCTAssertEqual(DocumentTextPreferences(defaults: defaults).pointSize, 19.2, accuracy: 0.0001)
+        XCTAssertEqual(callbacks.amount, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(callbacks.began, 1)
+        XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .ended, magnification: 0.05)))
+        XCTAssertEqual(callbacks.ended, [false])
+        XCTAssertEqual(callbacks.endedAmounts[0], 0.25, accuracy: 0.0001)
 
-        isOverText = true
-        XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .began, magnification: 10)))
-        XCTAssertEqual(preferences.pointSize, 32)
+        isOverTarget = true
+        XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .began, magnification: 0.25)))
         XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .changed, magnification: -0.1)))
-        XCTAssertEqual(preferences.pointSize, 28.8, accuracy: 0.0001)
-        XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .cancelled)))
-        XCTAssertEqual(preferences.pointSize, 19.2, accuracy: 0.0001)
-        XCTAssertEqual(DocumentTextPreferences(defaults: defaults).pointSize, 19.2, accuracy: 0.0001)
+        XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .cancelled, magnification: 10)))
+        XCTAssertEqual(callbacks.began, 2)
+        XCTAssertEqual(callbacks.deltas, [0.1, 0.1, 0.05, 0.25, -0.1],
+                       "The cancelled terminal sample must not advance the consumer before restoration")
+        XCTAssertEqual(callbacks.ended, [false, true])
+        XCTAssertEqual(callbacks.endedAmounts[1], 0.15, accuracy: 0.0001)
+        XCTAssertFalse(fixture.handler.handle(GestureEvent(.endGesture)))
+        XCTAssertEqual(callbacks.ended, [false, true], "Cancellation must request restoration only once")
     }
 
-    func testUnavailablePanelCancelsPinchAndInvalidDeltasNeverChangeTextSize() throws {
-        let suite = "NotchNotes.PanelGestureTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let preferences = DocumentTextPreferences(defaults: defaults)
+    func testUnavailablePanelCancelsPinchAndOnlyFiniteDeltasReachItsConsumer() {
         let fixture = SwipeFixture()
+        let callbacks = PinchCallbacks(handler: fixture.handler)
         var enabled = true
         fixture.handler.isEnabled = { enabled }
-        fixture.handler.onMagnificationBegan = preferences.beginMagnification
-        fixture.handler.onMagnify = preferences.magnify
-        fixture.handler.onMagnificationEnded = preferences.endMagnification
         XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .began, magnification: 0.25)))
-        XCTAssertEqual(preferences.pointSize, 20)
-        XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .changed, magnification: .nan)))
-        XCTAssertEqual(preferences.pointSize, 20)
+        for invalid in [CGFloat.nan, .infinity, -.infinity] {
+            XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .changed, magnification: invalid)))
+        }
+        XCTAssertEqual(callbacks.deltas, [0.25])
+        XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .changed, magnification: -0.1)))
+        XCTAssertEqual(callbacks.amount, 0.15, accuracy: 0.0001)
         enabled = false
         XCTAssertFalse(fixture.handler.handle(GestureEvent(.magnify, phase: .changed, magnification: 0.25)))
-        XCTAssertEqual(preferences.pointSize, 16)
-        preferences.beginMagnification()
-        preferences.magnify(by: -100)
-        XCTAssertEqual(preferences.pointSize, 12)
-        preferences.magnify(by: .infinity)
-        XCTAssertEqual(preferences.pointSize, 12)
-        preferences.endMagnification()
+        XCTAssertEqual(callbacks.ended, [true])
+        XCTAssertEqual(callbacks.endedAmounts[0], 0.15, accuracy: 0.0001)
+        enabled = true
+        XCTAssertFalse(fixture.handler.handle(GestureEvent(.magnify, phase: .changed, magnification: 0.25)))
+        XCTAssertEqual(callbacks.began, 1)
+        XCTAssertEqual(callbacks.deltas, [0.25, -0.1])
+        XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .began, magnification: 0.5)))
+        XCTAssertTrue(fixture.handler.handle(GestureEvent(.endGesture)))
+        XCTAssertEqual(callbacks.began, 2)
+        XCTAssertEqual(callbacks.ended, [true, false])
+        XCTAssertEqual(callbacks.endedAmounts[1], 0.5)
     }
 
-    func testRejectedPinchCannotStartWhenPointerEntersTextDuringTheSameGesture() {
+    func testRejectedPinchCannotStartWhenPointerEntersItsTargetDuringTheSameGesture() {
         for usesPhases in [true, false] {
             let fixture = SwipeFixture()
-            var overText = false
-            var began = 0
-            fixture.handler.canMagnify = { _ in overText }
-            fixture.handler.onMagnificationBegan = { began += 1 }
+            let callbacks = PinchCallbacks(handler: fixture.handler)
+            var overTarget = false
+            fixture.handler.canMagnify = { _ in overTarget }
             _ = fixture.handler.handle(GestureEvent(.beginGesture))
             XCTAssertFalse(fixture.handler.handle(GestureEvent(.magnify, phase: usesPhases ? .began : [],
                                                                magnification: 0.1)))
-            overText = true
+            overTarget = true
             XCTAssertFalse(fixture.handler.handle(GestureEvent(.magnify, phase: usesPhases ? .changed : [],
                                                                magnification: 0.1)))
-            XCTAssertEqual(began, 0)
+            XCTAssertEqual(callbacks.began, 0)
+            XCTAssertTrue(callbacks.deltas.isEmpty)
+            XCTAssertTrue(callbacks.ended.isEmpty)
             XCTAssertFalse(fixture.handler.handle(GestureEvent(.endGesture)))
+            XCTAssertTrue(callbacks.ended.isEmpty)
 
             _ = fixture.handler.handle(GestureEvent(.beginGesture))
             XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: usesPhases ? .began : [],
                                                               magnification: 0.1)))
-            XCTAssertEqual(began, 1)
+            XCTAssertEqual(callbacks.began, 1)
+            XCTAssertEqual(callbacks.deltas, [0.1])
             XCTAssertTrue(fixture.handler.handle(GestureEvent(.endGesture)))
+            XCTAssertEqual(callbacks.ended, [false])
         }
     }
 
@@ -439,29 +445,58 @@ final class PanelGestureTests: XCTestCase {
         XCTAssertEqual(ended, [true, false])
     }
 
-    func testModifierCancelsPinchBeforeKeyboardZoomAndTheNextGestureStartsFromTheNewSize() throws {
-        let suite = "NotchNotes.PanelGestureTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let preferences = DocumentTextPreferences(defaults: defaults)
+    func testCommandModifierCancelsPinchAndBlocksItsRemainderUntilANewBoundary() {
         let fixture = SwipeFixture()
-        fixture.handler.onMagnificationBegan = preferences.beginMagnification
-        fixture.handler.onMagnify = preferences.magnify
-        fixture.handler.onMagnificationEnded = preferences.endMagnification
+        let callbacks = PinchCallbacks(handler: fixture.handler)
+        XCTAssertFalse(fixture.handler.handle(GestureEvent(.magnify, phase: .began, magnification: 0.1,
+                                                           modifiers: .command)))
+        XCTAssertFalse(fixture.handler.handle(GestureEvent(.magnify, phase: .changed, magnification: 0.1)))
+        XCTAssertEqual(callbacks.began, 0)
+        XCTAssertTrue(callbacks.deltas.isEmpty)
+        XCTAssertTrue(callbacks.ended.isEmpty)
         XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .began, magnification: 0.25)))
-        XCTAssertEqual(preferences.pointSize, 20)
         XCTAssertFalse(fixture.handler.handle(GestureEvent(.flagsChanged, modifiers: .command)))
-        XCTAssertEqual(preferences.pointSize, 16)
-        preferences.increase()
-        XCTAssertEqual(preferences.pointSize, 18)
+        XCTAssertEqual(callbacks.ended, [true])
+        XCTAssertEqual(callbacks.endedAmounts, [0.25])
+        XCTAssertFalse(fixture.handler.handle(GestureEvent(.keyDown, modifiers: .command)))
+        XCTAssertFalse(fixture.handler.handle(GestureEvent(.flagsChanged)))
+        XCTAssertFalse(fixture.handler.handle(GestureEvent(.magnify, phase: .changed, magnification: 0.1)))
+        XCTAssertEqual(callbacks.deltas, [0.25])
+        XCTAssertEqual(callbacks.began, 1)
         XCTAssertFalse(fixture.handler.handle(GestureEvent(.magnify, phase: .ended, modifiers: .command)))
-        XCTAssertEqual(preferences.pointSize, 18)
-        XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .began, magnification: 0.25)))
-        XCTAssertEqual(preferences.pointSize, 22.5)
+        XCTAssertEqual(callbacks.ended, [true])
+        XCTAssertTrue(fixture.handler.handle(GestureEvent(.magnify, phase: .began, magnification: -0.2)))
         XCTAssertTrue(fixture.handler.handle(GestureEvent(.endGesture)))
-        XCTAssertEqual(DocumentTextPreferences(defaults: defaults).pointSize, 22.5)
+        XCTAssertEqual(callbacks.began, 2)
+        XCTAssertEqual(callbacks.deltas, [0.25, -0.2])
+        XCTAssertEqual(callbacks.ended, [true, false])
+        XCTAssertEqual(callbacks.endedAmounts, [0.25, -0.2])
     }
 
+}
+
+@MainActor
+private final class PinchCallbacks {
+    private(set) var began = 0
+    private(set) var amount: CGFloat = 0
+    private(set) var deltas: [CGFloat] = []
+    private(set) var ended: [Bool] = []
+    private(set) var endedAmounts: [CGFloat] = []
+
+    init(handler: PanelGestureHandler) {
+        handler.onMagnificationBegan = { [unowned self] in
+            began += 1
+            amount = 0
+        }
+        handler.onMagnify = { [unowned self] delta in
+            deltas.append(delta)
+            amount += delta
+        }
+        handler.onMagnificationEnded = { [unowned self] cancelled in
+            ended.append(cancelled)
+            endedAmounts.append(amount)
+        }
+    }
 }
 
 @MainActor

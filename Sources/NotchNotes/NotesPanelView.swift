@@ -22,11 +22,11 @@ struct NotesPanelView: View {
     }
 
     var body: some View {
-        EdgeSurface(edge: controller.edge)
+        EdgeSurface(edge: controller.edge, isDetached: controller.isLargeWindow)
             .fill(.black)
             .overlay {
                 if contrast == .increased {
-                    EdgeSurface(edge: controller.edge)
+                    EdgeSurface(edge: controller.edge, isDetached: controller.isLargeWindow)
                         .stroke(Color(white: 0.72), lineWidth: 1)
                         .allowsHitTesting(false)
                 }
@@ -35,7 +35,8 @@ struct NotesPanelView: View {
             // revealing the middle of a full-size editor centered behind a small window.
             .overlay(alignment: .topLeading) {
                 editorPanel
-                    .padding(.horizontal, 28)
+                    .frame(maxWidth: controller.isLargeWindow ? 900 : .infinity)
+                    .padding(.horizontal, controller.isLargeWindow ? 32 : 28)
                     .padding(.vertical, 22)
                     .frame(width: controller.contentSize.width, height: controller.contentSize.height)
                     .opacity(controller.contentOpacity)
@@ -52,7 +53,7 @@ struct NotesPanelView: View {
                 }
             }
             .overlay(alignment: controller.edge == .right ? .leading : .trailing) {
-                if (controller.isExpanded || controller.isTransitioning) && !controller.showsCollapsedTab {
+                if !controller.isLargeWindow && (controller.isExpanded || controller.isTransitioning) && !controller.showsCollapsedTab {
                     PanelPullHandle(onCollapse: controller.collapse,
                                     onBegin: controller.beginPanelPull,
                                     onChange: controller.updatePanelPull,
@@ -61,7 +62,7 @@ struct NotesPanelView: View {
                         .disabled(!controller.isExpanded && !controller.isTransitioning)
                 }
             }
-        .clipShape(EdgeSurface(edge: controller.edge))
+        .clipShape(EdgeSurface(edge: controller.edge, isDetached: controller.isLargeWindow))
         .foregroundStyle(ink)
         .preferredColorScheme(.dark)
         .confirmationDialog("Удалить заметку?", isPresented: Binding(
@@ -101,12 +102,19 @@ struct NotesPanelView: View {
                 .accessibilityValue(controller.isPreviewingMarkdown ? "Просмотр" : "Редактирование")
             }
 
-            actionButton(controller.isPinned ? "Открепить панель" : "Закрепить панель",
-                         symbol: controller.isPinned ? "pin.fill" : "pin",
-                         isSelected: controller.isPinned) {
-                controller.isPinned.toggle()
+            if controller.isLargeWindow {
+                actionButton("Вернуть к краю экрана (⌃⌘F)", symbol: "arrow.down.right.and.arrow.up.left") {
+                    controller.setLargeWindow(false)
+                }
+                .disabled(!controller.canToggleLargeWindow)
+            } else {
+                actionButton(controller.isPinned ? "Открепить панель" : "Закрепить панель",
+                             symbol: controller.isPinned ? "pin.fill" : "pin",
+                             isSelected: controller.isPinned) {
+                    controller.isPinned.toggle()
+                }
+                .accessibilityValue(controller.isPinned ? "Закреплена" : "Не закреплена")
             }
-            .accessibilityValue(controller.isPinned ? "Закреплена" : "Не закреплена")
 
             if toolbarPreferences.showsCollapseButton {
                 actionButton("Скрыть заметки", symbol: controller.edge == .right ? "chevron.right" : "chevron.left") {
@@ -262,8 +270,10 @@ private struct QuietButtonAppearance: View {
 
 struct EdgeSurface: Shape {
     let edge: ScreenEdge
+    var isDetached = false
 
     func path(in rect: CGRect) -> Path {
+        if isDetached { return Path(rect) }
         let width = rect.width
         let height = rect.height
         let radius = min(28, width * 0.8, height * 0.22)

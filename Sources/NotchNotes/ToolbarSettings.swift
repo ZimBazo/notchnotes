@@ -29,7 +29,7 @@ final class ToolbarPreferences: ObservableObject {
 
 @MainActor
 final class SettingsWindowController: NSWindowController {
-    init(preferences: ToolbarPreferences) {
+    init(preferences: ToolbarPreferences, textPreferences: DocumentTextPreferences) {
         let window = SettingsWindow(
             contentRect: NSRect(origin: .zero, size: SettingsContentView.contentSize),
             styleMask: [.titled, .closable],
@@ -38,7 +38,7 @@ final class SettingsWindowController: NSWindowController {
         )
         window.title = "Настройки NotchNotes"
         window.isReleasedWhenClosed = false
-        let content = SettingsContentView(preferences: preferences)
+        let content = SettingsContentView(preferences: preferences, textPreferences: textPreferences)
         window.contentView = content
         window.initialFirstResponder = content.previewToggle
         if !window.setFrameUsingName("NotchNotes.Settings") { window.center() }
@@ -58,16 +58,25 @@ final class SettingsWindowController: NSWindowController {
 
 @MainActor
 final class SettingsContentView: NSView {
-    static let contentSize = NSSize(width: 380, height: 244)
+    static let contentSize = NSSize(width: 380, height: 304)
     let previewToggle = NSButton(checkboxWithTitle: "Просмотр Markdown", target: nil, action: nil)
     let collapseToggle = NSButton(checkboxWithTitle: "Скрыть заметки", target: nil, action: nil)
     let hapticToggle = NSButton(checkboxWithTitle: "Тактильный отклик", target: nil, action: nil)
+    let fontSizeLabel = NSTextField(labelWithString: "Размер текста")
+    let fontSizeSlider: NSSlider = FontSizeSlider(value: Double(DocumentTextPreferences.defaultPointSize),
+                                                minValue: Double(DocumentTextPreferences.range.lowerBound),
+                                                maxValue: Double(DocumentTextPreferences.range.upperBound),
+                                                target: nil, action: nil)
+    let fontSizeValue = NSTextField(labelWithString: "")
+    let resetFontSizeButton = NSButton(title: "Сбросить", target: nil, action: nil)
 
     private let preferences: ToolbarPreferences
+    private let textPreferences: DocumentTextPreferences
     private var subscriptions: Set<AnyCancellable> = []
 
-    init(preferences: ToolbarPreferences) {
+    init(preferences: ToolbarPreferences, textPreferences: DocumentTextPreferences) {
         self.preferences = preferences
+        self.textPreferences = textPreferences
         super.init(frame: NSRect(origin: .zero, size: Self.contentSize))
         let heading = NSTextField(labelWithString: "Кнопки панели")
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
@@ -85,17 +94,40 @@ final class SettingsContentView: NSView {
         collapseToggle.toolTip = "Показывать кнопку скрытия панели"
         hapticToggle.toolTip = "Отклик при фиксации панели и достижении границ размера"
         hapticToggle.setAccessibilityHelp("На трекпаде с поддержкой Force Touch")
+        fontSizeLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        fontSizeLabel.textColor = .labelColor
+        fontSizeSlider.isContinuous = true
+        fontSizeSlider.numberOfTickMarks = Int(DocumentTextPreferences.range.upperBound - DocumentTextPreferences.range.lowerBound) + 1
+        fontSizeSlider.allowsTickMarkValuesOnly = false
+        fontSizeSlider.altIncrementValue = 1
+        fontSizeSlider.setAccessibilityLabel(fontSizeLabel.stringValue)
+        fontSizeSlider.setAccessibilityHelp("Размер текста заметок от 12 до 32 пунктов. Изменения применяются сразу.")
+        fontSizeSlider.toolTip = "Размер текста заметок от 12 до 32 пунктов"
+        fontSizeValue.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        fontSizeValue.textColor = .labelColor
+        fontSizeValue.alignment = .right
+        resetFontSizeButton.bezelStyle = .rounded
+        resetFontSizeButton.toolTip = "Вернуть размер текста 16 пунктов"
+        resetFontSizeButton.setAccessibilityLabel("Сбросить размер текста")
+        resetFontSizeButton.setAccessibilityHelp("Вернуть размер текста 16 пунктов")
         previewToggle.target = self
         previewToggle.action = #selector(togglePreview)
         collapseToggle.target = self
         collapseToggle.action = #selector(toggleCollapse)
         hapticToggle.target = self
         hapticToggle.action = #selector(toggleHaptics)
+        fontSizeSlider.target = self
+        fontSizeSlider.action = #selector(changeFontSize)
+        resetFontSizeButton.target = self
+        resetFontSizeButton.action = #selector(resetFontSize)
         previewToggle.nextKeyView = collapseToggle
         collapseToggle.nextKeyView = hapticToggle
-        hapticToggle.nextKeyView = previewToggle
+        hapticToggle.nextKeyView = fontSizeSlider
+        fontSizeSlider.nextKeyView = resetFontSizeButton
+        resetFontSizeButton.nextKeyView = previewToggle
 
-        for view in [heading, previewToggle, collapseToggle, interactionHeading, hapticToggle, hapticHelp] {
+        for view in [heading, previewToggle, collapseToggle, interactionHeading, hapticToggle, hapticHelp,
+                     fontSizeLabel, fontSizeSlider, fontSizeValue, resetFontSizeButton] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -116,7 +148,17 @@ final class SettingsContentView: NSView {
             hapticHelp.leadingAnchor.constraint(equalTo: hapticToggle.leadingAnchor, constant: 20),
             hapticHelp.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -24),
             hapticHelp.topAnchor.constraint(equalTo: hapticToggle.bottomAnchor, constant: 4),
-            hapticHelp.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -20)
+            fontSizeLabel.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
+            fontSizeLabel.topAnchor.constraint(equalTo: hapticHelp.bottomAnchor, constant: 24),
+            fontSizeSlider.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
+            fontSizeSlider.topAnchor.constraint(equalTo: fontSizeLabel.bottomAnchor, constant: 12),
+            fontSizeSlider.trailingAnchor.constraint(equalTo: fontSizeValue.leadingAnchor, constant: -12),
+            fontSizeSlider.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -20),
+            fontSizeValue.centerYAnchor.constraint(equalTo: fontSizeSlider.centerYAnchor),
+            fontSizeValue.widthAnchor.constraint(equalToConstant: 56),
+            fontSizeValue.trailingAnchor.constraint(equalTo: resetFontSizeButton.leadingAnchor, constant: -12),
+            resetFontSizeButton.centerYAnchor.constraint(equalTo: fontSizeSlider.centerYAnchor),
+            resetFontSizeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24)
         ])
 
         preferences.$showsPreviewButton.sink { [weak self] value in
@@ -127,6 +169,11 @@ final class SettingsContentView: NSView {
         }.store(in: &subscriptions)
         preferences.$usesHapticFeedback.sink { [weak self] value in
             self?.hapticToggle.state = value ? .on : .off
+        }.store(in: &subscriptions)
+        textPreferences.$pointSize.sink { [weak self] size in
+            self?.fontSizeSlider.doubleValue = Double(size)
+            self?.fontSizeValue.stringValue = Double(size).formatted(.number.precision(.fractionLength(0...1))) + " пт"
+            self?.resetFontSizeButton.isEnabled = size != DocumentTextPreferences.defaultPointSize
         }.store(in: &subscriptions)
     }
 
@@ -149,6 +196,42 @@ final class SettingsContentView: NSView {
 
     @objc private func toggleHaptics() {
         preferences.usesHapticFeedback = hapticToggle.state == .on
+    }
+
+    @objc private func changeFontSize() {
+        fontSizeSlider.doubleValue = fontSizeSlider.doubleValue.rounded()
+        textPreferences.setPointSize(CGFloat(fontSizeSlider.doubleValue))
+    }
+
+    @objc private func resetFontSize() {
+        textPreferences.reset()
+    }
+}
+
+private final class FontSizeSlider: NSSlider {
+    override func keyDown(with event: NSEvent) {
+        guard isEnabled, event.modifierFlags.intersection([.command, .control]).isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        switch event.keyCode {
+        case 123, 125:
+            _ = step(increasing: false)
+        case 124, 126:
+            _ = step(increasing: true)
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    override func accessibilityPerformIncrement() -> Bool { step(increasing: true) }
+    override func accessibilityPerformDecrement() -> Bool { step(increasing: false) }
+
+    private func step(increasing: Bool) -> Bool {
+        guard isEnabled else { return false }
+        let next = increasing ? floor(doubleValue) + 1 : ceil(doubleValue) - 1
+        doubleValue = min(maxValue, max(minValue, next))
+        return sendAction(action, to: target)
     }
 }
 

@@ -26,7 +26,7 @@ final class PanelHapticsTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ToolbarPreferences(defaults: defaults)
         var feedbackCount = 0
-        let haptics = PanelHaptics(preferences: preferences) { feedbackCount += 1 }
+        let haptics = PanelHaptics(preferences: preferences, performAlignment: { feedbackCount += 1 })
         haptics.updateResizeBoundaries([])
         haptics.updateResizeBoundaries([.minimumWidth])
         haptics.updateResizeBoundaries([.minimumWidth])
@@ -50,7 +50,7 @@ final class PanelHapticsTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ToolbarPreferences(defaults: defaults)
         var feedbackCount = 0
-        let haptics = PanelHaptics(preferences: preferences) { feedbackCount += 1 }
+        let haptics = PanelHaptics(preferences: preferences, performAlignment: { feedbackCount += 1 })
         preferences.usesHapticFeedback = false
         haptics.alignment()
         haptics.updateResizeBoundaries([.maximumWidth])
@@ -70,7 +70,8 @@ final class PanelHapticsTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ToolbarPreferences(defaults: defaults)
-        let controller = SettingsWindowController(preferences: preferences)
+        let controller = SettingsWindowController(preferences: preferences,
+                                                  textPreferences: DocumentTextPreferences(defaults: defaults))
         let window = try XCTUnwrap(controller.window)
         defer { window.close() }
         let content = try XCTUnwrap(window.contentView as? SettingsContentView)
@@ -78,7 +79,7 @@ final class PanelHapticsTests: XCTestCase {
         XCTAssertEqual(content.hapticToggle.state, .on)
         XCTAssertTrue(content.bounds.contains(content.hapticToggle.frame))
         XCTAssertTrue(content.collapseToggle.nextKeyView === content.hapticToggle)
-        XCTAssertTrue(content.hapticToggle.nextKeyView === content.previewToggle)
+        XCTAssertTrue(content.hapticToggle.nextKeyView === content.fontSizeSlider)
         content.hapticToggle.performClick(nil)
         XCTAssertFalse(preferences.usesHapticFeedback)
         XCTAssertFalse(ToolbarPreferences(defaults: defaults).usesHapticFeedback)

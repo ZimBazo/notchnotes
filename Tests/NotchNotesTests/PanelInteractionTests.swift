@@ -799,7 +799,7 @@ final class PanelInteractionTests: XCTestCase {
         }
     }
 
-    func testPinchThroughWindowChangesTextOnlyAndCancellationRestoresScaleAndUndo() throws {
+    func testCancelledPinchThroughWindowLeavesFontSelectionAndTextUnchanged() throws {
         let fixture = try InteractionFixture()
         defer { fixture.cleanUp() }
         let controller = fixture.controller
@@ -813,8 +813,8 @@ final class PanelInteractionTests: XCTestCase {
         let frame = window.frame
         window.sendEvent(PinchEvent(phase: .began, amount: 0.5))
         fixture.pump()
-        XCTAssertEqual(controller.textPreferences.pointSize, 24)
-        XCTAssertEqual(editor.bodyFontSize, 24)
+        XCTAssertEqual(controller.textPreferences.pointSize, 16)
+        XCTAssertEqual(editor.bodyFontSize, 16)
         XCTAssertEqual(editor.selectedRange(), selection)
         XCTAssertEqual(editor.string, source)
         XCTAssertEqual(window.frame, frame)
