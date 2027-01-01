@@ -9,7 +9,7 @@ final class PanelInteractionTests: XCTestCase {
     // Synthetic wheel events enter the panel responder directly to verify its
     // controller, mounted views and native callback lifecycle. Native forwarding
     // through NSScrollView is covered separately by PanelScrollRoutingTests.
-    func testNativeSettlementTracksAfterReleaseAndNextGestureCanTakeOver() throws {
+    func testShortReleaseSettlementMovesMountedSurfacesAndNextGestureCanTakeOver() throws {
         for edge in ScreenEdge.allCases {
             let driver = InteractionSwipeDriver()
             let fixture = try InteractionFixture(edge: edge, swipeDriver: driver, reduceMotion: false)
@@ -22,16 +22,18 @@ final class PanelInteractionTests: XCTestCase {
             window.scrollWheel(with: NavigationGestureEvent(.scrollWheel, phase: .began, x: -20,
                                                    location: location, window: window))
             driver.deliver(amount: -0.65, phase: .changed)
+            let trackedFrame = window.frame
             driver.deliver(amount: -0.65, phase: .ended)
+            XCTAssertEqual(window.frame, trackedFrame, "Release must start settling from the visible frame")
             XCTAssertFalse(controller.isExpanded)
-            XCTAssertTrue(controller.isPullingPanel, "Physical release must leave AppKit's settlement active")
+            XCTAssertTrue(controller.isPullingPanel, "Physical release must preserve the visible panel until its short settlement finishes")
             let releasedFrame = window.frame
-            driver.deliver(amount: -0.85)
+            runMainRunLoop(until: { window.frame.width > releasedFrame.width })
             XCTAssertGreaterThan(window.frame.width, releasedFrame.width,
-                                 "Native callbacks after release must continue the visible animation")
+                                 "The mounted panel must advance after release without another native callback")
 
             // A second physical gesture must take over without waiting for the
-            // released predecessor's remaining native animation callbacks.
+            // released predecessor's application animation.
             window.scrollWheel(with: NavigationGestureEvent(.scrollWheel, phase: .began, x: 20, window: window))
             XCTAssertTrue(controller.isExpanded)
             XCTAssertTrue(controller.isSwipingToNotes)
@@ -39,17 +41,19 @@ final class PanelInteractionTests: XCTestCase {
             driver.deliver(amount: 0.65, phase: .ended)
             XCTAssertTrue(controller.isSwipingNotes)
             XCTAssertFalse(controller.isShowingNotes)
-            driver.deliver(amount: 1, complete: true)
+            runMainRunLoop(until: { !controller.isSwipingNotes })
             XCTAssertFalse(controller.isSwipingNotes)
-            XCTAssertTrue(controller.isShowingNotes)
+            XCTAssertTrue(controller.isShowingNotes, "Notes must finish settling within 250 ms without more native callbacks")
 
             window.scrollWheel(with: NavigationGestureEvent(.scrollWheel, phase: .began, x: 20, window: window))
             driver.deliver(amount: 0.65, phase: .changed)
             driver.deliver(amount: 0.65, phase: .ended)
             XCTAssertTrue(controller.isPullingPanel)
-            driver.deliver(amount: 1, complete: true)
+            let closingFrame = window.frame
+            runMainRunLoop(until: { !controller.isPullingPanel })
+            XCTAssertLessThan(window.frame.width, closingFrame.width)
             XCTAssertFalse(controller.isExpanded)
-            XCTAssertFalse(controller.isTransitioning, "Release must not add a second panel animation")
+            XCTAssertFalse(controller.isTransitioning, "Closing must finish within 250 ms without a second panel animation")
             XCTAssertEqual(window.frame, collapsed)
             XCTAssertFalse(window.isVisible)
         }
@@ -363,7 +367,9 @@ final class PanelInteractionTests: XCTestCase {
                 fixture.pump()
                 XCTAssertEqual(controller.backGestureProgress, 0.35, accuracy: 0.001)
                 XCTAssertTrue(controller.isShowingNotes, "The current mode must remain cancellable")
-                driver.deliver(amount: 0, phase: .ended, complete: true)
+                driver.deliver(amount: sign * 0.35, phase: .cancelled)
+                XCTAssertTrue(controller.isSwipingFromNotes)
+                runMainRunLoop(until: { !controller.isSwipingNotes })
                 fixture.pump()
                 XCTAssertTrue(controller.isShowingNotes)
                 XCTAssertTrue(window.firstResponder === tile)
@@ -446,7 +452,7 @@ final class PanelInteractionTests: XCTestCase {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: directory.appendingPathComponent("swipe-document-progress.png"), options: .atomic)
         }
-        driver.deliver(amount: 0, phase: .ended, complete: true)
+        driver.deliver(amount: 0, phase: .cancelled, complete: true)
         fixture.pump()
         XCTAssertTrue(controller.isShowingNotes)
         XCTAssertTrue(controller.isPreviewingMarkdown)
@@ -507,7 +513,7 @@ final class PanelInteractionTests: XCTestCase {
         }
     }
 
-    func testNativeSwipeEndpointsCommitOnCompletionAndClosingTracksTheFinger() throws {
+    func testNativeSwipeAtVisibleEndpointsCommitsOnReleaseAndClosingTracksTheFinger() throws {
         for edge in ScreenEdge.allCases {
             let driver = InteractionSwipeDriver()
             let fixture = try InteractionFixture(edge: edge, swipeDriver: driver, reduceMotion: false)
@@ -521,8 +527,8 @@ final class PanelInteractionTests: XCTestCase {
             window.scrollWheel(with: NavigationGestureEvent(.scrollWheel, phase: .began, x: -20,
                                                    location: location, window: window))
             driver.deliver(amount: -1, phase: .ended)
-            XCTAssertFalse(controller.isExpanded, "AppKit completion determines when temporary tracking ends")
-            XCTAssertTrue(controller.isPullingPanel)
+            XCTAssertTrue(controller.isExpanded, "An endpoint already reached by the fingers must commit at release")
+            XCTAssertFalse(controller.isPullingPanel)
             XCTAssertGreaterThan(window.frame.width, collapsed.width + 20)
             let fullyRevealed = window.frame
             driver.deliver(amount: -1, complete: true)
@@ -557,11 +563,12 @@ final class PanelInteractionTests: XCTestCase {
 
     func testCancelledNotesSwipeRevealsCollectionDuringMovementAndPreservesEditorSelectionAndUndo() throws {
         let driver = InteractionSwipeDriver()
-        let fixture = try InteractionFixture(swipeDriver: driver)
+        let fixture = try InteractionFixture(swipeDriver: driver, reduceMotion: false)
         defer { fixture.cleanUp() }
         let controller = fixture.controller
         let window = try XCTUnwrap(controller.window)
         controller.expand()
+        runMainRunLoop(until: { !controller.isTransitioning })
         fixture.pump()
         let editor = try XCTUnwrap(descendants(window.contentView).compactMap { $0 as? MarkdownTextView }.first)
         let source = editor.string
@@ -590,7 +597,12 @@ final class PanelInteractionTests: XCTestCase {
             try data.write(to: directory.appendingPathComponent("swipe-notes-progress.png"), options: .atomic)
             XCTAssertFalse(window.isVisible)
         }
-        driver.deliver(amount: 0, phase: .cancelled, complete: true)
+        let releasedFrame = editor.convert(editor.bounds, to: window.contentView)
+        driver.deliver(amount: 0.35, phase: .cancelled)
+        XCTAssertTrue(controller.isSwipingToNotes)
+        XCTAssertEqual(editor.convert(editor.bounds, to: window.contentView), releasedFrame,
+                       "Cancellation must begin at the visible document frame")
+        runMainRunLoop(until: { !controller.isSwipingNotes })
         fixture.pump()
         XCTAssertFalse(controller.isSwipingToNotes)
         XCTAssertEqual(controller.backGestureProgress, 0)
@@ -714,7 +726,7 @@ final class PanelInteractionTests: XCTestCase {
                 driver.deliver(amount: leftSign * 0.6, phase: .changed)
                 XCTAssertFalse(controller.isExpanded)
                 driver.deliver(amount: leftSign, phase: .ended)
-                XCTAssertFalse(controller.isExpanded, "Wait for native completion before changing panel state")
+                XCTAssertTrue(controller.isExpanded, "A visible endpoint commits immediately at physical release")
                 driver.deliver(amount: leftSign, complete: true)
                 fixture.pump()
                 XCTAssertTrue(controller.isExpanded)
@@ -758,7 +770,7 @@ final class PanelInteractionTests: XCTestCase {
     func testCancelledFluidOpeningPreservesTabAndFreshLeftSwipeCanOpenIt() throws {
         for edge in ScreenEdge.allCases {
             let driver = InteractionSwipeDriver()
-            let fixture = try InteractionFixture(edge: edge, swipeDriver: driver)
+            let fixture = try InteractionFixture(edge: edge, swipeDriver: driver, reduceMotion: false)
             defer { fixture.cleanUp() }
             let controller = fixture.controller
             let window = try XCTUnwrap(controller.window)
@@ -768,7 +780,11 @@ final class PanelInteractionTests: XCTestCase {
             window.scrollWheel(with: NavigationGestureEvent(.scrollWheel, phase: .began, x: -20,
                                                    location: location, window: window))
             driver.deliver(amount: -0.7, phase: .changed)
-            driver.deliver(amount: 0, phase: .cancelled, complete: true)
+            let releasedFrame = window.frame
+            driver.deliver(amount: -0.7, phase: .cancelled)
+            XCTAssertEqual(window.frame, releasedFrame, "Cancellation must not jump to the collapsed frame")
+            XCTAssertTrue(controller.isPullingPanel)
+            runMainRunLoop(until: { !controller.isPullingPanel })
             fixture.pump()
             XCTAssertFalse(controller.isExpanded)
             XCTAssertEqual(window.frame, frame)
@@ -843,6 +859,15 @@ final class PanelInteractionTests: XCTestCase {
         XCTAssertEqual(fixture.feedbackCount, 3)
         overlay.onEnd?()
         XCTAssertFalse(window.isVisible)
+    }
+
+    private func runMainRunLoop(until condition: () -> Bool, timeout: TimeInterval = 0.25,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while !condition() && ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002))
+        }
+        XCTAssertTrue(condition(), "Timed out waiting for the mounted interaction", file: file, line: line)
     }
 
     private func descendants(_ view: NSView?) -> [NSView] {

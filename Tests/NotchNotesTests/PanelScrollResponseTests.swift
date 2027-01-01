@@ -6,7 +6,7 @@ import XCTest
 
 @MainActor
 final class PanelScrollResponseTests: XCTestCase {
-    func testFirstHorizontalSampleStartsNativeTrackingAndNativeCompletionDecidesNavigation() {
+    func testFirstHorizontalSampleStartsNativeTrackingAndReleaseFinishesWithoutMoreNativeCallbacks() {
         for inverted in [true, false] {
             let driver = NativeScrollResponseDriver()
             let handler = PanelGestureHandler(isSwipeNavigationEnabled: { true }, trackSwipe: driver.start)
@@ -23,11 +23,13 @@ final class PanelScrollResponseTests: XCTestCase {
                                "The surface must synchronously display the amount supplied by AppKit")
             }
             driver.deliver(amount: sign * 0.3, phase: .ended)
-            XCTAssertEqual(committed, 0, "Physical release must not replace AppKit's completion decision")
-            driver.deliver(amount: sign * 0.7, phase: [])
-            XCTAssertEqual(progress, 0.7, accuracy: 0.0001)
-            driver.deliver(amount: sign, phase: [], complete: true)
+            XCTAssertFalse(driver.isTracking, "Physical release must stop AppKit's post-release animation")
+            XCTAssertEqual(progress, 0.3, accuracy: 0.0001,
+                           "Application settlement must begin at the last visible native sample")
+            XCTAssertEqual(committed, 0)
+            runMainRunLoop(until: { handler.activeSwipeDirection == nil })
             XCTAssertEqual(committed, 1)
+            XCTAssertEqual(progress, 0)
             XCTAssertNil(handler.activeSwipeDirection)
         }
     }
@@ -53,9 +55,13 @@ final class PanelScrollResponseTests: XCTestCase {
             XCTAssertEqual(surface.collection.frame, collectionFrame,
                            "Revealing the collection must not move its tiles underneath the document")
         }
+        let releasedFrame = surface.document.frame
         driver.deliver(amount: 0.3, phase: .cancelled)
+        XCTAssertFalse(driver.isTracking)
+        XCTAssertEqual(surface.document.frame, releasedFrame,
+                       "Cancellation must settle from the visible document frame")
         XCTAssertTrue(fixture.controller.isSwipingNotes)
-        driver.deliver(amount: 0, phase: [], complete: true)
+        runMainRunLoop(until: { !fixture.controller.isSwipingNotes })
         fixture.pump()
         XCTAssertFalse(fixture.controller.isSwipingNotes)
         XCTAssertFalse(fixture.controller.isShowingNotes)
@@ -112,12 +118,12 @@ final class PanelScrollResponseTests: XCTestCase {
                             XCTAssertEqual(surface.collection.frame, collectionFrame)
                         }
                         driver.deliver(amount: direction * scrollSign * 0.3, phase: .ended)
+                        XCTAssertFalse(driver.isTracking)
                         XCTAssertTrue(controller.isSwipingNotes)
                         XCTAssertEqual(controller.isShowingNotes, direction < 0)
-                        driver.deliver(amount: direction * scrollSign * 0.7, phase: [])
-                        XCTAssertEqual(surface.document.frame.minX - origin, direction * surface.bounds.width * 0.7,
-                                       accuracy: 0.5)
-                        driver.deliver(amount: direction * scrollSign, phase: [], complete: true)
+                        XCTAssertEqual(surface.document.frame.minX - origin, direction * surface.bounds.width * 0.3,
+                                       accuracy: 0.5, "Release must not jump to a different frame")
+                        runMainRunLoop(until: { !controller.isSwipingNotes })
                         fixture.pump()
                         XCTAssertFalse(controller.isSwipingNotes)
                         XCTAssertTrue(controller.isExpanded)
@@ -132,6 +138,15 @@ final class PanelScrollResponseTests: XCTestCase {
                 }
             }
         }
+    }
+
+    private func runMainRunLoop(until condition: () -> Bool, timeout: TimeInterval = 0.25,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while !condition() && ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002))
+        }
+        XCTAssertTrue(condition(), "Timed out waiting for release settlement", file: file, line: line)
     }
 
     private func descendants(_ view: NSView) -> [NSView] {
@@ -186,6 +201,7 @@ private final class ScrollResponseFixture {
 private final class NativeScrollResponseDriver {
     private var callback: PanelGestureHandler.SwipeTrackingHandler?
     private(set) var started = 0
+    var isTracking: Bool { callback != nil }
 
     func start(_ event: NSEvent, _ options: NSEvent.SwipeTrackingOptions, _ minimum: CGFloat,
                _ maximum: CGFloat, _ callback: @escaping PanelGestureHandler.SwipeTrackingHandler) {

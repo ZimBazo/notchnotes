@@ -48,7 +48,7 @@ final class PanelGestureTests: XCTestCase {
         }
     }
 
-    func testBidirectionalTrackingExposesPhysicalDirectionUntilTheNativeEndpointIsConsumed() {
+    func testBidirectionalTrackingExposesPhysicalDirectionUntilTheReleasedSwipeSettles() {
         for inverted in [true, false] {
             for direction in [PanelGestureHandler.SwipeDirection.left, .right] {
                 let fixture = SwipeFixture()
@@ -75,9 +75,12 @@ final class PanelGestureTests: XCTestCase {
                 event.deliver(amount: sign * 0.2, phase: .changed)
                 XCTAssertEqual(progress, 0.2, accuracy: 0.0001)
                 XCTAssertTrue(committed.isEmpty)
-                event.deliver(amount: sign * 0.8, phase: .ended)
-                XCTAssertTrue(committed.isEmpty, "Physical release is not the native animation endpoint")
-                event.deliver(amount: sign, complete: true)
+                XCTAssertTrue(event.deliver(amount: sign * 0.8, phase: .ended))
+                XCTAssertTrue(committed.isEmpty, "Physical release must preserve the current frame before settling")
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.25
+                while fixture.handler.activeSwipeDirection != nil && ProcessInfo.processInfo.systemUptime < deadline {
+                    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002))
+                }
                 XCTAssertEqual(committed, [direction])
                 XCTAssertNil(fixture.handler.activeSwipeDirection)
                 XCTAssertFalse(fixture.handler.handle(GestureEvent(.scrollWheel, phase: .changed,

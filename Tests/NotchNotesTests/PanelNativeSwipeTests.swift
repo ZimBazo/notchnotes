@@ -30,15 +30,17 @@ final class PanelNativeSwipeTests: XCTestCase {
                 XCTAssertEqual(event.trackingOptions, [.lockDirection, .clampGestureAmount])
                 XCTAssertEqual(event.minimumAmount, sign < 0 ? -1 : 0)
                 XCTAssertEqual(event.maximumAmount, sign > 0 ? 1 : 0)
-                event.deliver(amount: sign * 0.3, phase: .changed)
-                XCTAssertEqual(progress, 0.3, accuracy: 0.001,
-                               "AppKit's signed amount must become positive progress for the selected action")
+                for amount: CGFloat in [0.3, 0.55, 0.21, 0.34] {
+                    XCTAssertFalse(event.deliver(amount: sign * amount, phase: .changed))
+                    XCTAssertEqual(progress, amount, accuracy: 0.001,
+                                   "Every physical sample, including reversals, must move the surface synchronously")
+                }
                 handler.cancel()
             }
         }
     }
 
-    func testNativeCompletionCommitsAShortSwipeOnceWithoutTreatingPhysicalReleaseAsCompletion() {
+    func testNativeReleaseStopsTrackingAndCommitsAShortSwipeWithoutMoreNativeCallbacks() {
         let handler = PanelGestureHandler(isSwipeNavigationEnabled: { true })
         var committed = 0
         var progress: CGFloat = 0
@@ -49,22 +51,24 @@ final class PanelNativeSwipeTests: XCTestCase {
         XCTAssertTrue(handler.handle(event))
         XCTAssertEqual(event.trackingCalls, 1)
         event.deliver(amount: 0.02, phase: .began)
-        event.deliver(amount: 0.08, phase: .ended)
-        XCTAssertEqual(committed, 0, "The physical gesture ends before AppKit's completion animation")
+        XCTAssertTrue(event.deliver(amount: 0.08, phase: .ended),
+                      "Physical release must stop AppKit's post-release animation immediately")
+        XCTAssertEqual(progress, 0.08, accuracy: 0.001,
+                       "Release must preserve the current frame before the short application settle")
+        XCTAssertEqual(committed, 0, "Release must not jump directly to the committed endpoint")
+        XCTAssertEqual(handler.activeSwipeDirection, .right)
 
-        event.deliver(amount: 0.6)
-        XCTAssertEqual(progress, 0.6, accuracy: 0.001,
-                       "Native settling callbacks must continue to update the visible transition")
-        event.deliver(amount: 1, complete: true)
+        runMainRunLoop(until: { handler.activeSwipeDirection == nil })
         XCTAssertEqual(committed, 1,
-                       "A native successful endpoint must commit even though the raw first delta was only one point")
+                       "A successful release must finish within 250 ms without another native callback")
         XCTAssertEqual(progress, 0)
         XCTAssertNil(handler.activeSwipeDirection)
-        event.deliver(amount: 1, complete: true)
+        XCTAssertTrue(event.deliver(amount: 1, complete: true))
         XCTAssertEqual(committed, 1)
+        XCTAssertEqual(progress, 0)
     }
 
-    func testNativeCancellationFinishesAtTheOriginWithoutNavigation() {
+    func testNativeCancellationStopsTrackingAndRestoresTheOriginWithoutMoreNativeCallbacks() {
         let handler = PanelGestureHandler(isSwipeNavigationEnabled: { true })
         var committed = 0
         var cancelled = 0
@@ -76,13 +80,58 @@ final class PanelNativeSwipeTests: XCTestCase {
 
         XCTAssertTrue(handler.handle(event))
         event.deliver(amount: 0.15, phase: .began)
-        event.deliver(amount: 0.08, phase: .cancelled)
-        XCTAssertEqual(cancelled, 0, "AppKit must finish the cancellation animation before tearing down the transition")
-        event.deliver(amount: 0, complete: true)
+        XCTAssertTrue(event.deliver(amount: 0.08, phase: .cancelled),
+                      "Cancellation must stop AppKit's post-release animation immediately")
+        XCTAssertEqual(progress, 0.08, accuracy: 0.001,
+                       "Cancellation must settle from the current frame instead of jumping to the origin")
+        XCTAssertEqual(cancelled, 0)
+        XCTAssertEqual(handler.activeSwipeDirection, .right)
+
+        runMainRunLoop(until: { handler.activeSwipeDirection == nil })
+        XCTAssertEqual(committed, 0)
+        XCTAssertEqual(cancelled, 1,
+                       "Cancellation must finish within 250 ms without another native callback")
+        XCTAssertEqual(progress, 0)
+        XCTAssertNil(handler.activeSwipeDirection)
+        XCTAssertTrue(event.deliver(amount: 1, complete: true))
         XCTAssertEqual(committed, 0)
         XCTAssertEqual(cancelled, 1)
         XCTAssertEqual(progress, 0)
-        XCTAssertNil(handler.activeSwipeDirection)
+    }
+
+    func testPostReleaseNativeCallbacksCannotMoveOrCompleteTheSettlingSurface() {
+        for terminalPhase in [NSEvent.Phase.ended, .cancelled] {
+            let handler = PanelGestureHandler(isSwipeNavigationEnabled: { true })
+            var committed = 0
+            var cancelled = 0
+            var progress: CGFloat = 0
+            handler.onSwipe = { committed += 1 }
+            handler.onSwipeCancelled = { cancelled += 1 }
+            handler.onSwipeProgress = { progress = $0 }
+            let event = NativeSwipeEvent(x: 1)
+
+            XCTAssertTrue(handler.handle(event))
+            event.deliver(amount: 0.15, phase: .changed)
+            XCTAssertTrue(event.deliver(amount: 0.08, phase: terminalPhase))
+            XCTAssertTrue(event.deliver(amount: 0.6, phase: .changed))
+            XCTAssertTrue(event.deliver(amount: 1, phase: .ended, complete: true))
+            XCTAssertEqual(progress, 0.08, accuracy: 0.001,
+                           "Obsolete AppKit animation callbacks must not move an application-owned settle")
+            XCTAssertEqual(committed, 0)
+            XCTAssertEqual(cancelled, 0)
+            XCTAssertEqual(handler.activeSwipeDirection, .right)
+
+            runMainRunLoop(until: { handler.activeSwipeDirection == nil })
+            XCTAssertNil(handler.activeSwipeDirection)
+            XCTAssertEqual(committed, terminalPhase == .ended ? 1 : 0)
+            XCTAssertEqual(cancelled, terminalPhase == .cancelled ? 1 : 0)
+            XCTAssertEqual(progress, 0)
+            XCTAssertTrue(event.deliver(amount: 0.4, phase: .changed))
+            XCTAssertTrue(event.deliver(amount: 1, complete: true))
+            XCTAssertEqual(committed, terminalPhase == .ended ? 1 : 0)
+            XCTAssertEqual(cancelled, terminalPhase == .cancelled ? 1 : 0)
+            XCTAssertEqual(progress, 0)
+        }
     }
 
     func testExplicitCancellationStopsStaleNativeCallbacksAndNextGestureStartsImmediately() {
@@ -111,6 +160,64 @@ final class PanelNativeSwipeTests: XCTestCase {
         second.deliver(amount: 1, complete: true)
         XCTAssertEqual(committed, 1)
         XCTAssertEqual(cancelled, 1)
+    }
+
+    func testNextGestureFinishesReleasedOutcomeAndOldSettlementCannotMoveIt() {
+        for terminalPhase in [NSEvent.Phase.ended, .cancelled] {
+            let handler = PanelGestureHandler(isSwipeNavigationEnabled: { true })
+            var committed = 0
+            var cancelled = 0
+            var progress: CGFloat = 0
+            handler.onSwipe = { committed += 1 }
+            handler.onSwipeCancelled = { cancelled += 1 }
+            handler.onSwipeProgress = { progress = $0 }
+            let first = NativeSwipeEvent(x: 1)
+            XCTAssertTrue(handler.handle(first))
+            XCTAssertTrue(first.deliver(amount: 0.2, phase: terminalPhase))
+
+            let second = NativeSwipeEvent(x: 1)
+            XCTAssertTrue(handler.handle(second))
+            XCTAssertEqual(second.trackingCalls, 1)
+            XCTAssertEqual(committed, terminalPhase == .ended ? 1 : 0)
+            XCTAssertEqual(cancelled, terminalPhase == .cancelled ? 1 : 0)
+            second.deliver(amount: 0.35, phase: .changed)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.13))
+            XCTAssertEqual(progress, 0.35, accuracy: 0.001,
+                           "The predecessor's timer must not move or finish the new physical gesture")
+            XCTAssertEqual(handler.activeSwipeDirection, .right)
+            XCTAssertTrue(first.deliver(amount: 1, complete: true))
+            XCTAssertEqual(progress, 0.35, accuracy: 0.001)
+            second.deliver(amount: 1, complete: true)
+            XCTAssertEqual(committed, terminalPhase == .ended ? 2 : 1)
+            XCTAssertNil(handler.activeSwipeDirection)
+        }
+    }
+
+    func testCancellationOrDisabledInputStopsSettlementWithoutLateNavigation() {
+        for disable in [false, true] {
+            var enabled = true
+            let handler = PanelGestureHandler(isSwipeNavigationEnabled: { true })
+            handler.isEnabled = { enabled }
+            var committed = 0
+            var cancelled = 0
+            var progress: CGFloat = 0
+            handler.onSwipe = { committed += 1 }
+            handler.onSwipeCancelled = { cancelled += 1 }
+            handler.onSwipeProgress = { progress = $0 }
+            let event = NativeSwipeEvent(x: 1)
+            XCTAssertTrue(handler.handle(event))
+            XCTAssertTrue(event.deliver(amount: 0.2, phase: .ended))
+            if disable { enabled = false }
+            else { handler.cancel() }
+            runMainRunLoop(until: { handler.activeSwipeDirection == nil })
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.13))
+            XCTAssertEqual(committed, 0)
+            XCTAssertEqual(cancelled, 1)
+            XCTAssertEqual(progress, 0)
+            XCTAssertNil(handler.activeSwipeDirection)
+            XCTAssertTrue(event.deliver(amount: 1, complete: true))
+            XCTAssertEqual(committed, 0)
+        }
     }
 
     func testProgressCanCancelItsOwnNativeCallbackWithoutCommittingOrLeavingTrackingActive() {
@@ -160,6 +267,25 @@ final class PanelNativeSwipeTests: XCTestCase {
         }
     }
 
+    func testNonfiniteReleaseCancelsWithoutWaitingForNativeCompletion() {
+        for phase in [NSEvent.Phase.ended, .cancelled] {
+            for amount in [CGFloat.nan, .infinity, -.infinity] {
+                let handler = PanelGestureHandler(isSwipeNavigationEnabled: { true })
+                var committed = 0
+                var cancelled = 0
+                handler.onSwipe = { committed += 1 }
+                handler.onSwipeCancelled = { cancelled += 1 }
+                let event = NativeSwipeEvent(x: 1)
+                XCTAssertTrue(handler.handle(event))
+                event.deliver(amount: 0.2, phase: .changed)
+                XCTAssertTrue(event.deliver(amount: amount, phase: phase))
+                XCTAssertNil(handler.activeSwipeDirection)
+                XCTAssertEqual(cancelled, 1)
+                XCTAssertEqual(committed, 0)
+            }
+        }
+    }
+
     func testOwnedWheelSamplesDoNotAdvanceOrFinishTheNativeTransition() {
         let handler = PanelGestureHandler(isSwipeNavigationEnabled: { true })
         var committed = 0
@@ -198,6 +324,13 @@ final class PanelNativeSwipeTests: XCTestCase {
         XCTAssertFalse(handler.handle(movedInside), "Moving the pointer must not acquire an already rejected gesture")
         XCTAssertEqual(outside.trackingCalls, 0)
         XCTAssertEqual(movedInside.trackingCalls, 0)
+    }
+
+    private func runMainRunLoop(until condition: () -> Bool, timeout: TimeInterval = 0.25) {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while !condition() && ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002))
+        }
     }
 }
 

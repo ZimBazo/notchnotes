@@ -30,6 +30,7 @@ final class PanelGestureHandler {
     private var ownsScrollSequence = false
     private var swipeID: UUID?
     private var releasedSwipeTarget: CGFloat?
+    private var swipeSettlement: PanelMotion?
     private var magnification = Magnification.idle
 
     init(isSwipeNavigationEnabled: @escaping () -> Bool = { NSEvent.isSwipeTrackingFromScrollEventsEnabled },
@@ -91,6 +92,8 @@ final class PanelGestureHandler {
         let hadTrackedSwipe = swipeID != nil
         swipeID = nil
         releasedSwipeTarget = nil
+        swipeSettlement?.cancel()
+        swipeSettlement = nil
         scrollAxis = .finished
         scrollOriginAccepted = nil
         awaitingScrollBegan = false
@@ -145,8 +148,8 @@ final class PanelGestureHandler {
             if !awaitingScrollBegan { prepareScroll(with: event) }
             awaitingScrollBegan = false
         }
-        // Once acquired, AppKit owns both physical tracking and the animation
-        // after release. Wheel events must not advance or finish that session.
+        // AppKit owns physical tracking; the short settlement owns progress
+        // after release. Raw wheel events must not advance either one.
         if swipeID != nil { return true }
         if !event.phase.intersection([.ended, .cancelled]).isEmpty {
             scrollAxis = .finished
@@ -187,25 +190,56 @@ final class PanelGestureHandler {
         let amountSign = direction.rawValue * scrollingSign
         trackSwipe(event, [.lockDirection, .clampGestureAmount], amountSign < 0 ? -1 : 0,
                    amountSign > 0 ? 1 : 0) { [weak self] amount, phase, isComplete, stop in
-            guard let self, self.swipeID == id else { stop.pointee = true; return }
+            guard let self, self.swipeID == id, self.releasedSwipeTarget == nil else {
+                stop.pointee = true
+                return
+            }
             guard self.isEnabled() else {
                 self.cancel()
                 stop.pointee = true
                 return
             }
             guard amount.isFinite else {
-                if isComplete { self.cancel(); stop.pointee = true }
+                if isComplete || !phase.intersection([.ended, .cancelled]).isEmpty {
+                    self.cancel()
+                    stop.pointee = true
+                }
                 return
             }
-            if phase.contains(.cancelled) { self.releasedSwipeTarget = 0 }
-            else if phase.contains(.ended) { self.releasedSwipeTarget = 1 }
             let progress = min(1, max(0, amount * amountSign))
             self.onSwipeProgress(progress)
             // Progress can synchronously trigger a command that cancels tracking.
             guard self.swipeID == id else { stop.pointee = true; return }
-            if isComplete { self.finishSwipe(id: id, target: progress == 1 ? 1 : 0) }
+            if !phase.intersection([.ended, .cancelled]).isEmpty {
+                // AppKit has already decided the outcome. Stop its post-release
+                // animation and settle from this exact frame on our own clock.
+                stop.pointee = true
+                self.settleSwipe(id: id, from: progress, target: phase.contains(.cancelled) ? 0 : 1)
+            } else if isComplete {
+                stop.pointee = true
+                self.finishSwipe(id: id, target: progress == 1 ? 1 : 0)
+            }
         }
         return true
+    }
+
+    private func settleSwipe(id: UUID, from progress: CGFloat, target: CGFloat) {
+        releasedSwipeTarget = target
+        guard progress != target else {
+            finishSwipe(id: id, target: target)
+            return
+        }
+        let duration = max(0.025, 0.10 * Double(abs(target - progress)))
+        let settlement = PanelMotion.animate(duration: duration, update: { [weak self] amount in
+            guard let self, self.swipeID == id else { return }
+            guard self.isEnabled() else { self.cancel(); return }
+            self.onSwipeProgress(progress + (target - progress) * amount)
+        }, completion: { [weak self] in
+            self?.finishSwipe(id: id, target: target)
+        })
+        // The initial update is synchronous and may cancel this interaction.
+        if swipeID == id { swipeSettlement = settlement }
+        else { settlement.cancel() }
     }
 
     private func finishReleasedSwipe() {
@@ -217,6 +251,8 @@ final class PanelGestureHandler {
         guard swipeID == id else { return }
         swipeID = nil
         releasedSwipeTarget = nil
+        swipeSettlement?.cancel()
+        swipeSettlement = nil
         scrollAxis = .finished
         scrollOriginAccepted = nil
         awaitingScrollBegan = false

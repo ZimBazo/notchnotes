@@ -260,7 +260,7 @@ final class PanelController: NSObject, ObservableObject {
         swipeNavigation = nil
         switch navigation {
         case .panel:
-            // Progress has already reached the native endpoint; no second animation is needed.
+            // Swipe progress has already reached its endpoint; no second animation is needed.
             endPanelPull(cancelled)
         case let .notes(showing):
             let previousResponder = swipeFirstResponder
